@@ -3,7 +3,8 @@ use super::{
     setup::{Layer, LayerPurpose, Stratum},
     view::BoardView,
 };
-use crate::{CommandError, Project, Session, schematic::Point};
+use crate::bulk::Row;
+use crate::{Command, CommandError, Param, ParamKind, Project, Session, schematic::Point};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,11 +22,74 @@ pub const ADD_DRAWING: &str = "pcb.add_drawing";
 /// The edit replaces the graphic's circular-arc edges too: omitting `arcs` clears
 /// any existing arcs and leaves every edge straight.
 pub const SET_DRAWING: &str = "pcb.set_drawing";
+/// Change the physical stroke width of several board drawings in one undo step.
+pub const SET_DRAWINGS: &str = "pcb.set_drawings";
 /// Remove one graphic without changing its layer or other board objects.
 pub const DELETE_DRAWING: &str = "pcb.delete_drawing";
 /// Replace the board outline with the loop and cut-outs formed by selected graphics.
 pub const SET_OUTLINE_FROM_DRAWINGS: &str = "pcb.set_outline_from_drawings";
 pub(crate) const MAX_ITEMS: usize = 512;
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const SET_DRAWINGS_COMMAND: Command = Command {
+    id: SET_DRAWINGS,
+    title: "Edit Multiple Board Drawings",
+    summary: "Set the physical stroke width on several layer graphics in one undo step. Each row addresses one drawing; omitted members keep the current width. The whole batch is validated first. Undoable.",
+    params: &[
+        crate::BOARD,
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per drawing UUID: optional stroke_nm. Omitted members keep the current width",
+            kind: ParamKind::DrawingEdits,
+        },
+        crate::EXPECTED_REVISION,
+    ],
+};
+
+/// One board drawing's requested stroke change.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrawingStrokeEdit {
+    drawing: String,
+    stroke_nm: Option<i64>,
+}
+
+impl Row for DrawingStrokeEdit {
+    type Id = Uuid;
+
+    fn identity(&self) -> Option<Self::Id> {
+        Uuid::parse_str(&self.drawing).ok()
+    }
+
+    fn label(&self) -> &str {
+        &self.drawing
+    }
+}
+
+/// Publish the board-drawing row shape for the command catalog and generated contracts.
+pub(crate) fn edits_schema() -> Value {
+    crate::bulk::edits_schema(MAX_ITEMS, ("drawing", ParamKind::DrawingId.schema()), &[("stroke_nm", ParamKind::TrackWidth.schema())])
+}
+
+/// Parse and validate a bounded board-drawing row list.
+fn parse_drawing_edits(value: &Value) -> Result<Vec<DrawingStrokeEdit>, &'static str> {
+    let edits = crate::bulk::parse_edits::<DrawingStrokeEdit>(value, MAX_ITEMS, &[], "rows take drawing and stroke_nm")?;
+    for edit in &edits {
+        if edit.identity().is_none() {
+            return Err("rows name a board drawing by UUID");
+        }
+        if edit.stroke_nm.is_some_and(|width| !(super::track::MIN_WIDTH_NM..=super::track::MAX_WIDTH_NM).contains(&width)) {
+            return Err("stroke width is outside the supported range");
+        }
+    }
+    Ok(edits)
+}
+
+/// Check board-drawing rows for catalog validation.
+pub(crate) fn validate_edits(value: &Value) -> Result<(), &'static str> {
+    parse_drawing_edits(value).map(|_| ())
+}
 
 mod outline_selection;
 mod stretch;
@@ -670,6 +734,41 @@ impl Session {
             return Ok(created);
         }
         Ok(None)
+    }
+
+    /// Change the physical stroke width of several board drawings in one revision-checked undo
+    /// step. The complete drawing set is validated before publication; an unchanged batch records
+    /// nothing.
+    pub(crate) fn set_drawings(&mut self, params: &Value) -> Result<(), CommandError> {
+        crate::bulk::apply_edits::<DrawingStrokeEdit>(self, params, MAX_ITEMS, &[], "rows take drawing and stroke_nm", |project, edits, _| {
+            let target = project.resolve_board(params.get("board").and_then(Value::as_str))?;
+            let view = project.board_view(target).ok_or_else(|| CommandError::Unavailable("board unavailable".into()))?;
+            let mut data = Drawings::capture(view);
+            let mut changed = false;
+            for edit in edits {
+                let id = edit.identity().ok_or_else(|| CommandError::InvalidParams(format!("{}: invalid drawing UUID", edit.drawing)))?;
+                let drawing = data
+                    .items
+                    .iter_mut()
+                    .find(|drawing| drawing.id == id)
+                    .ok_or_else(|| CommandError::NotFound(format!("{}: unknown board drawing", edit.drawing)))?;
+                if let Some(width) = edit.stroke_nm
+                    && drawing.stroke_nm != Some(width)
+                {
+                    drawing.stroke_nm = Some(width);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return Ok(None);
+            }
+            data.validate(project).map_err(CommandError::InvalidParams)?;
+            let mut next = project.clone();
+            let board = std::sync::Arc::make_mut(&mut next.board);
+            board.outline = None;
+            board.drawings = Some(data);
+            Ok(Some(next))
+        })
     }
 }
 

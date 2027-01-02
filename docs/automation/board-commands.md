@@ -719,7 +719,7 @@ field is still refused. Saved records never contain them.
 ## Footprint moves and dragged tracks
 
 `pcb.set_footprint_transform`, `pcb.place_near_pad`, `pcb.align_footprints`,
-`pcb.swap_footprints` and
+`pcb.set_footprints`, `pcb.swap_footprints` and
 [`pcb.arrange_on_circle`](../pcb/arrange-on-circle.md#through-mcp) carry the ends of tracks
 that sit on a moved pad on the track's layer; the rest of each track stretches
 (see [align to a reference footprint](../pcb/align-to-reference-footprint.md)).
@@ -743,6 +743,12 @@ Identity, layer and width stay the same. Read the board back for the
 number of dragged tracks. The list stops at 256 entries (`truncated: true` when
 more moved); read the board back for the rest. A move that drags nothing, or an
 unchanged transform that makes no edit, reports `count: 0` and an empty list.
+
+`pcb.set_footprints` applies one `edits` row per footprint, each carrying optional
+`reference`, `value`, `x_nm`, `y_nm`, `rotation` and `side`. Omitted members keep
+that footprint's current state, references must remain unique, and the whole edit
+is validated before anything changes. It backs the multi-footprint Properties
+form and reports dragged tracks and courtyard overlaps the same way.
 
 To move one part and leave its tracks as drawn, add `drag_tracks: false` to
 `pcb.set_footprint_transform`. `dragged_tracks` is then empty, and `detached_tracks`
@@ -821,6 +827,11 @@ footprint, or resets them with `properties: null`. It is the command behind
 **Pad Properties** in PCB Layout. `properties` is the complete pad. Lengths are
 integer nanometres and `rotation` is whole degrees. Only names ending in `_mdeg`
 are millidegrees: a slot at 90 degrees has `"rotation_mdeg": 90000`.
+
+`pcb.set_pads` applies the same complete `properties` object, or `null` to reset,
+to several pads in one undo step. Each `edits` row names `footprint`, `pad` and
+`properties`; the complete batch is validated and checked for copper contacts
+before publication. It backs the multi-pad Properties form.
 
 ```json
 {
@@ -1147,3 +1158,11 @@ Board Outline layer it also refuses a result that makes the board profile
 invalid when it was valid before, a changed edge that touches or crosses an
 edge of another outline drawing the original outline did not already touch,
 and an edit that moves a cut-out or another outline across this one.
+
+## Board drawing widths
+
+`pcb.set_drawings` changes the physical `stroke_nm` of several board drawings in
+one undo step. Each `edits` row names one `drawing` UUID (optional `board`) and a
+`stroke_nm`; omitted rows keep their width. The complete drawing set is validated
+before publication, so one refused row changes nothing. A drawing code or a
+hairline outline keeps its width read-only in the multi-drawing Properties form.

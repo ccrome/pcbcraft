@@ -1,5 +1,6 @@
 //! Single-instance sheet hierarchy and its explicit electrical interfaces.
 
+use crate::bulk::Row;
 use crate::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -15,12 +16,16 @@ pub const MOVE_SHEET: &str = "schematic.move_sheet";
 pub const RESIZE_SHEET: &str = "schematic.resize_sheet";
 /// Move one parent sheet pin to another grid point on its sheet symbol's outline.
 pub const MOVE_SHEET_PIN: &str = "schematic.move_sheet_pin";
+/// Move or resize several sheet symbols in one undo step.
+pub const SET_SHEET_SYMBOLS: &str = "schematic.set_sheet_symbols";
 /// Remove a sheet symbol and parent wires to its pins, retaining the child as a root sheet.
 pub const REMOVE_SHEET: &str = "schematic.remove_sheet";
 /// Add a named hierarchical label and automatically expose its pin on the parent symbol.
 pub const ADD_LABEL: &str = "schematic.add_hierarchical_label";
 /// Rename, change direction or move a hierarchical label, retaining its electrical identity.
 pub const EDIT_LABEL: &str = "schematic.edit_hierarchical_label";
+/// Rename, turn or move several hierarchical labels in one undo step.
+pub const SET_HIERARCHICAL_LABELS: &str = "schematic.set_hierarchical_labels";
 /// Remove a label and its parent pin, including wires directly attached to either endpoint.
 pub const DELETE_LABEL: &str = "schematic.delete_hierarchical_label";
 /// Limit interface size independently of wire and symbol limits.
@@ -59,6 +64,178 @@ impl Direction {
     pub fn right(self) -> bool {
         matches!(self, Self::Output | Self::TriState)
     }
+
+    /// Parse the stable command spelling, or `None` for any other text.
+    pub fn parse(spelling: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|direction| direction.as_str() == spelling)
+    }
+}
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const SET_SHEET_SYMBOLS_COMMAND: Command = Command {
+    id: SET_SHEET_SYMBOLS,
+    title: "Edit Multiple Sheet Symbols",
+    summary: "Move or resize several sheet symbols in one undo step. Each row addresses one sheet symbol; omitted members keep its current value. Pins follow their sheet's outline and the whole edit is validated first. Undoable.",
+    params: &[
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per sheet-symbol ID: optional x_nm, y_nm, width_nm and height_nm. Omitted members keep their current values",
+            kind: ParamKind::SheetSymbolEdits,
+        },
+        crate::EXPECTED_REVISION,
+        crate::JOIN_NETS,
+    ],
+};
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const SET_HIERARCHICAL_LABELS_COMMAND: Command = Command {
+    id: SET_HIERARCHICAL_LABELS,
+    title: "Edit Multiple Hierarchical Labels",
+    summary: "Rename, change direction or facing, or move several hierarchical labels in one undo step. Each row addresses one label; omitted members keep its current value. Names remain unique and the whole edit is validated first. Undoable.",
+    params: &[
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per label ID: optional name, direction, orientation, x_nm and y_nm. Omitted members keep their current values",
+            kind: ParamKind::HierarchicalLabelEdits,
+        },
+        crate::AUTO_HEAL,
+        crate::EXPECTED_REVISION,
+    ],
+};
+
+/// One sheet symbol's requested changes. Omitted members keep its current state.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SheetSymbolEdit {
+    id: String,
+    x_nm: Option<i64>,
+    y_nm: Option<i64>,
+    width_nm: Option<i64>,
+    height_nm: Option<i64>,
+}
+
+/// One hierarchical label's requested changes. Omitted members keep its current state.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HierarchicalLabelEdit {
+    id: String,
+    name: Option<String>,
+    direction: Option<String>,
+    orientation: Option<String>,
+    x_nm: Option<i64>,
+    y_nm: Option<i64>,
+}
+
+impl Row for SheetSymbolEdit {
+    type Id = u64;
+
+    fn identity(&self) -> Option<Self::Id> {
+        schematic::wiring::parse_id(&self.id, "sheet-symbol-")
+    }
+
+    fn label(&self) -> &str {
+        &self.id
+    }
+}
+
+impl Row for HierarchicalLabelEdit {
+    type Id = u64;
+
+    fn identity(&self) -> Option<Self::Id> {
+        schematic::wiring::parse_id(&self.id, "label-")
+    }
+
+    fn label(&self) -> &str {
+        &self.id
+    }
+}
+
+/// Publish the sheet-symbol row shape for the command catalog and generated contracts.
+pub(crate) fn sheet_edits_schema() -> Value {
+    bulk::edits_schema(
+        sheets::MAX_SHEETS,
+        ("id", json!({"type":"string","pattern":"^sheet-symbol-[1-9][0-9]*$"})),
+        &[
+            ("x_nm", ParamKind::Coordinate.schema()),
+            ("y_nm", ParamKind::Coordinate.schema()),
+            ("width_nm", ParamKind::SheetExtent.schema()),
+            ("height_nm", ParamKind::SheetExtent.schema()),
+        ],
+    )
+}
+
+/// Publish the hierarchical-label row shape for the command catalog and generated contracts.
+pub(crate) fn label_edits_schema() -> Value {
+    bulk::edits_schema(
+        MAX_LABELS,
+        ("id", json!({"type":"string","pattern":"^label-[1-9][0-9]*$"})),
+        &[
+            ("name", ParamKind::Name.schema()),
+            ("direction", ParamKind::Direction.schema()),
+            ("orientation", ParamKind::LabelOrientation.schema()),
+            ("x_nm", ParamKind::Coordinate.schema()),
+            ("y_nm", ParamKind::Coordinate.schema()),
+        ],
+    )
+}
+
+/// Parse and validate a bounded sheet-symbol row list.
+fn parse_sheet_edits(value: &Value) -> Result<Vec<SheetSymbolEdit>, &'static str> {
+    let edits = bulk::parse_edits::<SheetSymbolEdit>(value, sheets::MAX_SHEETS, &[], "rows take id, x_nm, y_nm, width_nm and height_nm")?;
+    for edit in &edits {
+        if edit.identity().is_none() {
+            return Err("rows name a sheet symbol as sheet-symbol-N");
+        }
+        if edit.x_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+            || edit.y_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+        {
+            return Err("coordinates must be within the schematic bounds");
+        }
+        if edit.width_nm.is_some_and(|nm| !(1..=2 * schematic::MAX_CENTER_NM).contains(&nm))
+            || edit.height_nm.is_some_and(|nm| !(1..=2 * schematic::MAX_CENTER_NM).contains(&nm))
+        {
+            return Err("sheet extents must be positive and within schematic bounds");
+        }
+    }
+    Ok(edits)
+}
+
+/// Parse and validate a bounded hierarchical-label row list.
+fn parse_label_edits(value: &Value) -> Result<Vec<HierarchicalLabelEdit>, &'static str> {
+    let edits = bulk::parse_edits::<HierarchicalLabelEdit>(value, MAX_LABELS, &[], "rows take id, name, direction, orientation, x_nm and y_nm")?;
+    for edit in &edits {
+        if edit.identity().is_none() {
+            return Err("rows name a hierarchical label as label-N");
+        }
+        if let Some(name) = &edit.name {
+            check_label_name(name)
+                .map_err(|_| "hierarchical label name must contain 1–200 characters without surrounding whitespace or control characters")?;
+        }
+        if edit.direction.as_deref().is_some_and(|direction| Direction::parse(direction).is_none()) {
+            return Err("direction must be input, output, bidirectional, tri_state or passive");
+        }
+        if edit.orientation.as_deref().is_some_and(|orientation| serde_json::from_value::<schematic::PinOrientation>(json!(orientation)).is_err()) {
+            return Err("orientation must be right, down, left or up");
+        }
+        if edit.x_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+            || edit.y_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+        {
+            return Err("coordinates must be within the schematic bounds");
+        }
+    }
+    Ok(edits)
+}
+
+/// Check sheet-symbol rows for catalog validation.
+pub(crate) fn validate_sheet_edits(value: &Value) -> Result<(), &'static str> {
+    parse_sheet_edits(value).map(|_| ())
+}
+
+/// Check hierarchical-label rows for catalog validation.
+pub(crate) fn validate_label_edits(value: &Value) -> Result<(), &'static str> {
+    parse_label_edits(value).map(|_| ())
 }
 
 /// One child-side interface anchor. Its ID also addresses the distinct parent-side sheet pin.
@@ -795,6 +972,158 @@ impl Session {
         }
         self.change(project)?;
         Ok(created)
+    }
+
+    /// Move or resize several sheet symbols in one revision-checked undo step. The candidate is
+    /// checked for hierarchy bounds and pin-net joins before publication; an unchanged batch
+    /// records nothing.
+    pub(crate) fn set_sheet_symbols(&mut self, params: &Value) -> Result<(), CommandError> {
+        crate::bulk::apply_edits::<SheetSymbolEdit>(
+            self,
+            params,
+            sheets::MAX_SHEETS,
+            &[],
+            "rows take id, x_nm, y_nm, width_nm and height_nm",
+            |project, edits, _| {
+                let mut next = project.clone();
+                let mut changed = false;
+                for edit in edits {
+                    let id = edit.identity().ok_or_else(|| CommandError::InvalidParams(format!("{}: invalid sheet-symbol ID", edit.id)))?;
+                    let index = next
+                        .subsheets
+                        .iter()
+                        .position(|block| block.id == id)
+                        .ok_or_else(|| CommandError::NotFound(format!("{}: unknown sheet symbol on this sheet", edit.id)))?;
+                    let current = &project.subsheets[index];
+                    let current_size = project.sheet_symbol_size(current);
+                    let at = Point { x_nm: edit.x_nm.unwrap_or(current.at.x_nm), y_nm: edit.y_nm.unwrap_or(current.at.y_nm) };
+                    let size = Point { x_nm: edit.width_nm.unwrap_or(current_size.x_nm), y_nm: edit.height_nm.unwrap_or(current_size.y_nm) };
+                    let moved = at != current.at;
+                    let resized = size != current_size;
+                    if !moved && !resized {
+                        continue;
+                    }
+                    if resized {
+                        let minimum = project.sheet_symbol_resize_min(current);
+                        if size.x_nm < minimum.x_nm || size.y_nm < minimum.y_nm {
+                            return Err(CommandError::InvalidParams("sheet size must leave room for its pins".into()));
+                        }
+                    }
+                    let block = &mut Arc::make_mut(&mut next.sheet_mut().subsheets)[index];
+                    block.at = at;
+                    if resized {
+                        block.size = Some(size);
+                    }
+                    changed = true;
+                }
+                if !changed {
+                    return Ok(None);
+                }
+                next.validate_hierarchy().map_err(CommandError::InvalidParams)?;
+                next.review_sheet_pins(project, crate::wire::Landing::from_params(params))?;
+                next.validate_hierarchy().map_err(CommandError::InvalidParams)?;
+                for sheet in Arc::make_mut(&mut next.sheets) {
+                    sheet.connectivity = Arc::default();
+                }
+                Ok(Some(next))
+            },
+        )
+    }
+
+    /// Rename, change direction or facing, or move several hierarchical labels in one
+    /// revision-checked undo step. Names and pin slots are validated on the complete result;
+    /// moved anchors heal their touching wires together. An unchanged batch records nothing.
+    pub(crate) fn set_hierarchical_labels(&mut self, params: &Value) -> Result<(), CommandError> {
+        crate::bulk::apply_edits::<HierarchicalLabelEdit>(
+            self,
+            params,
+            MAX_LABELS,
+            &[],
+            "rows take id, name, direction, orientation, x_nm and y_nm",
+            |project, edits, revision| {
+                let mut next = project.clone();
+                let mut changed = false;
+                let mut moved = false;
+                for edit in edits {
+                    let id = edit.identity().ok_or_else(|| CommandError::InvalidParams(format!("{}: invalid hierarchical label ID", edit.id)))?;
+                    let index = next
+                        .labels
+                        .iter()
+                        .position(|label| label.id == id)
+                        .ok_or_else(|| CommandError::NotFound(format!("{}: unknown hierarchical label on this sheet", edit.id)))?;
+                    let current = next.labels[index].clone();
+                    let name = edit.name.clone().unwrap_or_else(|| current.name.clone());
+                    let direction = match edit.direction.as_deref() {
+                        Some(spelling) => Direction::parse(spelling).ok_or_else(|| {
+                            CommandError::InvalidParams("direction must be input, output, bidirectional, tri_state or passive".into())
+                        })?,
+                        None => current.direction,
+                    };
+                    let orientation = match edit.orientation.as_deref() {
+                        Some(spelling) => {
+                            let facing: schematic::PinOrientation = serde_json::from_value(json!(spelling))
+                                .map_err(|_| CommandError::InvalidParams("orientation must be right, down, left or up".into()))?;
+                            (facing != default_orientation(direction)).then_some(facing)
+                        }
+                        None => current.orientation,
+                    };
+                    let at = Point { x_nm: edit.x_nm.unwrap_or(current.at.x_nm), y_nm: edit.y_nm.unwrap_or(current.at.y_nm) };
+                    let explicit_pin = current.parent_pin;
+                    let slot = if current.direction.right() == direction.right() {
+                        current.slot
+                    } else {
+                        available_pin_slot(
+                            next.labels.iter().enumerate().filter(|(other, _)| *other != index).map(|(_, label)| label),
+                            direction,
+                            explicit_pin.is_some(),
+                        )
+                        .ok_or_else(|| CommandError::CapExceeded("no free sheet pin slot".into()))?
+                    };
+                    let label = Label {
+                        id,
+                        name,
+                        direction,
+                        at,
+                        orientation,
+                        slot,
+                        parent_pin: explicit_pin,
+                        imported_aliases: current.imported_aliases.clone(),
+                    };
+                    if label == current {
+                        continue;
+                    }
+                    if current.name != label.name && !label.imported_aliases.is_empty() {
+                        let old_name = current.name.clone();
+                        for alias in Arc::make_mut(&mut next.sheet_mut().net_labels) {
+                            if alias.name == old_name
+                                && alias.style == crate::net_labels::Style::Local
+                                && label.imported_aliases.binary_search(&alias.id).is_ok()
+                            {
+                                alias.name.clone_from(&label.name);
+                            }
+                        }
+                    }
+                    moved |= label.at != current.at;
+                    Arc::make_mut(&mut next.sheet_mut().labels)[index] = label;
+                    changed = true;
+                }
+                if !changed {
+                    return Ok(None);
+                }
+                let mut names = BTreeSet::new();
+                if next.labels.iter().any(|label| !names.insert(label.name.as_str())) {
+                    return Err(CommandError::InvalidParams("hierarchical label names must be unique on the sheet".into()));
+                }
+                if moved {
+                    next = next.healed(project, revision, crate::wire::Healing::from_params(params))?;
+                }
+                next.validate_hierarchy().map_err(CommandError::InvalidParams)?;
+                for sheet in Arc::make_mut(&mut next.sheets) {
+                    sheet.connectivity = Arc::default();
+                }
+                Ok(Some(next))
+            },
+        )
     }
 }
 

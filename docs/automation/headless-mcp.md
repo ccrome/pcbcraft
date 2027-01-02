@@ -27,6 +27,9 @@ adds the new zone's UUID to its result as `zone_id`; `pcb.set_zone` and
 `pcb.split_zone`, `pcb.subtract_from_zone`, `pcb.merge_zones` and `pcb.copy_zone`
 change whole outlines and list the `changed`, `created` and `removed` zone UUIDs
 under `zones` in their result.
+`pcb.set_zones` edits several zones' targets, copper layers or complete fill
+options in one revision-checked undo step, backing the multi-zone Properties
+form.
 
 `pcb.inspect_zone_fill` reports the current fill without starting a pour. With
 `geometry: true` it also returns each zone's filled copper as outer loops and

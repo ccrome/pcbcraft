@@ -223,8 +223,8 @@ fn a_changed_track_selection_discards_an_unfinished_width() {
     assert_eq!(h.state().session.revision(), revision);
 }
 
-/// Mixed track widths show the first width; entering that same value, in any spelling, still
-/// sets every selected track, while focusing and confirming untouched text changes nothing.
+/// Mixed track widths show "Mixed"; entering a value sets every selected track, while focusing and
+/// confirming untouched text changes nothing.
 #[test]
 fn an_entered_width_normalizes_mixed_track_widths() {
     let mut h = routable();
@@ -243,7 +243,7 @@ fn an_entered_width_normalizes_mixed_track_widths() {
     widen(&mut h);
     h.state_mut().views.active.board.tracks.selected = std::collections::BTreeSet::from([a, b]);
     h.run();
-    let shown = h.get_by_label("Selected track width").value().unwrap();
+    assert_eq!(h.get_by_label("Selected track width").value().as_deref(), Some("Mixed"));
     let revision = h.state().session.revision();
     h.get_by_label("Selected track width").click();
     h.run();
@@ -253,9 +253,9 @@ fn an_entered_width_normalizes_mixed_track_widths() {
     enter(&mut h, "Selected track width", "0.250 mm");
     assert_eq!((widths(&h), h.state().session.revision()), (vec![250_000, 250_000], revision + 1));
 
-    // Retyping exactly the shown text also counts as an entry while the widths differ.
+    // Entering the first track's width, in any spelling, still counts as an entry while they differ.
     widen(&mut h);
-    enter(&mut h, "Selected track width", &shown);
+    enter(&mut h, "Selected track width", "0.250 mm");
     assert_eq!(widths(&h), [250_000, 250_000]);
 }
 

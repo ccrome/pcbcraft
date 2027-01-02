@@ -5,7 +5,11 @@ use super::{
     setup::BoardSetup,
     view::{CopperLayers, PadLand},
 };
-use crate::schematic::Point;
+use crate::{
+    Command, Param, ParamKind,
+    bulk::{self, Row},
+    schematic::Point,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -513,6 +517,8 @@ impl ResolvedPlatedPadStack {
 
 /// Shared command for the PCB Layout Pad Properties panel and connected editors.
 pub const SET_PAD_PROPERTIES: &str = "pcb.set_pad_properties";
+/// Set or reset the properties of several placed pads in one undo step.
+pub const SET_PADS: &str = "pcb.set_pads";
 
 /// What [`SET_PAD_PROPERTIES`] takes as `properties`: the parameter's summary, which command
 /// discovery publishes as its description. It is prose, so the command contract stays as it was; a stricter schema would count as a breaking change.
@@ -530,6 +536,79 @@ mounting_paste, opposite_paste, mounting_paste_openings and opposite_paste_openi
 process and finished_hole come from the footprint definition: they stay in effect when omitted and can't be changed here. \
 A castellated pad takes no replacement. \
 Example: {\"number\":\"1\",\"center\":{\"x_nm\":-825000,\"y_nm\":0},\"width_nm\":800000,\"height_nm\":950000,\"rotation\":0,\"shape\":\"rectangle\",\"copper\":\"component_side\"}";
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const SET_PADS_COMMAND: Command = Command {
+    id: SET_PADS,
+    title: "Edit Multiple Pads",
+    summary: "Set or reset the board-local properties of several physical pads in one undo step. Each row addresses one placed pad; the complete pad properties replace all fields, or null resets the pad to its footprint definition. The whole batch is validated first. Undoable.",
+    params: &[
+        crate::BOARD,
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per physical pad: footprint ID, pad number and complete properties or null to reset it",
+            kind: ParamKind::PadEdits,
+        },
+        crate::EXPECTED_REVISION,
+    ],
+};
+
+/// One placed pad's requested replacement or reset.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadEdit {
+    footprint: String,
+    pad: String,
+    properties: serde_json::Value,
+}
+
+impl Row for PadEdit {
+    type Id = String;
+
+    fn identity(&self) -> Option<Self::Id> {
+        let footprint = crate::schematic::wiring::parse_id(&self.footprint, "footprint-")?;
+        crate::schematic::PinNumber::new(&self.pad)?;
+        Some(format!("footprint-{footprint}/{}", self.pad))
+    }
+
+    fn label(&self) -> &str {
+        &self.pad
+    }
+}
+
+/// Publish the pad-edit row shape for the command catalog and generated contracts.
+pub(crate) fn edits_schema() -> serde_json::Value {
+    let mut schema = bulk::edits_schema(
+        super::definition::MAX_PADS,
+        ("footprint", ParamKind::FootprintId.schema()),
+        &[("pad", ParamKind::PhysicalPadId.schema()), ("properties", ParamKind::PlacedPadProperties.schema())],
+    );
+    schema["items"]["required"] = serde_json::json!(["footprint", "pad", "properties"]);
+    schema
+}
+
+/// Parse and validate a bounded pad row list.
+fn parse_edits(value: &serde_json::Value) -> Result<Vec<PadEdit>, &'static str> {
+    let edits = bulk::parse_edits::<PadEdit>(
+        value,
+        super::definition::MAX_PADS,
+        &["properties"],
+        "rows take footprint, pad and complete properties or null",
+    )?;
+    for edit in &edits {
+        if edit.identity().is_none() {
+            return Err("rows name a placed pad as footprint-N and its pad number");
+        }
+        check_properties(&edit.properties).map_err(|_| "properties must describe a complete valid pad or null")?;
+    }
+    Ok(edits)
+}
+
+/// Check pad rows for catalog validation.
+pub(crate) fn validate_edits(value: &serde_json::Value) -> Result<(), &'static str> {
+    parse_edits(value).map(|_| ())
+}
 
 /// Check the command's closed payload before the board can be edited.
 ///
@@ -781,6 +860,103 @@ impl crate::Session {
             return Err(join.refuse(|a, b| format!("the pad edit would connect nets {a} and {b}"), &Default::default()));
         }
         self.change(next)
+    }
+
+    /// Set or reset the board-local overrides of several placed pads in one revision-checked
+    /// undo step. All replacements are validated together and checked for copper contacts before
+    /// publication; an unchanged batch records nothing.
+    pub(crate) fn set_pads(&mut self, params: &serde_json::Value) -> Result<(), crate::CommandError> {
+        use crate::CommandError;
+        bulk::apply_edits::<PadEdit>(
+            self,
+            params,
+            super::definition::MAX_PADS,
+            &["properties"],
+            "rows take footprint, pad and complete properties or null",
+            |project, edits, _| {
+                let target = project.board_target().ok_or_else(|| CommandError::Unavailable("open a board first".into()))?;
+                let view = project.board_view(target).ok_or_else(|| CommandError::Unavailable("open a board first".into()))?;
+                let mut touched = std::collections::BTreeSet::new();
+                let mut replacements = Vec::new();
+                for edit in edits {
+                    let properties = view
+                        .pad_properties(&edit.footprint, &edit.pad)
+                        .ok_or_else(|| CommandError::NotFound(format!("{} {}: unknown physical pad", edit.footprint, edit.pad)))?;
+                    let mut replacement = if edit.properties.is_null() {
+                        None
+                    } else {
+                        Some(
+                            serde_json::from_value::<super::definition::RectPad>(edit.properties.clone())
+                                .map_err(|error| CommandError::InvalidParams(error.to_string()))?,
+                        )
+                    };
+                    let mut default = properties.default.clone();
+                    let inherited_process = default.process.take();
+                    let inherited_hole = default.finished_hole.take();
+                    if let Some(pad) = &mut replacement {
+                        if pad.process.is_some() && pad.process != inherited_process {
+                            return Err(CommandError::InvalidParams("Edit pad zone process settings in the footprint definition.".into()));
+                        }
+                        pad.process = None;
+                        if pad.finished_hole.is_some() && pad.finished_hole != inherited_hole {
+                            return Err(CommandError::InvalidParams("Edit the hole tolerance and press-fit in the footprint definition.".into()));
+                        }
+                        pad.finished_hole = None;
+                        let kept = [
+                            ("number", pad.number == default.number),
+                            ("center", pad.center == default.center),
+                            ("copper", pad.copper == default.copper),
+                        ];
+                        if let Some((name, _)) = kept.into_iter().find(|(_, same)| !same) {
+                            return Err(CommandError::InvalidParams(format!(
+                                "`properties` must keep the {name} of the pad in the footprint definition"
+                            )));
+                        }
+                    }
+                    if replacement.as_ref() == Some(&default) {
+                        replacement = None;
+                    }
+                    if replacement.as_ref() == properties.overridden.then_some(properties.effective) {
+                        continue;
+                    }
+                    let placed = view.placement(&edit.footprint).ok_or_else(|| CommandError::NotFound("unknown footprint".into()))?;
+                    touched.insert(edit.footprint.clone());
+                    replacements.push((edit.pad.clone(), replacement, placed.id));
+                }
+                if replacements.is_empty() {
+                    return Ok(None);
+                }
+                let placements: Vec<_> = touched.iter().map(|footprint| view.placement(footprint)).collect();
+                super::transform::require_unlocked_placements(project, placements)?;
+                let mut next = project.clone();
+                let mut changed_pads = Vec::new();
+                for (pad, replacement, placed_id) in replacements {
+                    let board = std::sync::Arc::make_mut(&mut next.board);
+                    let index = board
+                        .footprints
+                        .binary_search_by_key(&placed_id, |footprint| footprint.id)
+                        .map_err(|_| CommandError::NotFound("unknown footprint".into()))?;
+                    board.pad_override_format = true;
+                    if let Some(replacement) = replacement {
+                        board.footprints[index].pad_overrides.insert(pad.clone(), replacement);
+                    } else {
+                        board.footprints[index].pad_overrides.remove(&pad);
+                    }
+                    changed_pads.push((format!("footprint-{placed_id}"), pad));
+                }
+                validate_board(&next.board).map_err(CommandError::InvalidParams)?;
+                let after = next.board_view(target).ok_or_else(|| CommandError::Unavailable("open a board first".into()))?;
+                for (footprint, pad) in &changed_pads {
+                    if super::track::pad_edit_loses_contact(view, after, footprint, pad) {
+                        return Err(CommandError::InvalidParams("the pad edit would disconnect existing copper".into()));
+                    }
+                    if let Some(join) = super::track::short_for_pad_edit(&next, footprint, pad).map_err(CommandError::InvalidParams)? {
+                        return Err(join.refuse(|a, b| format!("the pad edit would connect nets {a} and {b}"), &Default::default()));
+                    }
+                }
+                Ok(Some(next))
+            },
+        )
     }
 }
 

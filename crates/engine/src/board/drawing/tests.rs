@@ -3,6 +3,7 @@ use crate::{
     ASSIGN_FOOTPRINT, INITIALIZE_BOARD_SETUP, PLACE_ASSIGNED_FOOTPRINT, PLACE_SYMBOL,
     persistence::{decode_documents, decode_packed, encode_documents, encode_packed},
 };
+use std::sync::Arc;
 
 /// Exercise technical layers on both configured boards and legacy boards with assigned parts.
 fn session(configured: bool, placed: bool) -> Session {
@@ -1304,4 +1305,47 @@ fn selected_outline_is_checked_with_footprint_owned_cutouts() {
 fn edge_drawing(s: &Session) -> Uuid {
     let outline = edge(s);
     s.project().unwrap().boards().next().unwrap().drawings().into_iter().find(|d| d.layer == outline).unwrap().id
+}
+
+/// Several drawings change stroke width in one undo step; duplicate, unknown and out-of-range
+/// rows refuse the whole batch, and an unchanged request records nothing.
+#[test]
+fn set_drawings_is_atomic_and_changes_stroke_widths() {
+    let mut s = session(true, false);
+    let layer = edge(&s);
+    for (x, width) in [(-20_000_000, 200_000), (20_000_000, 300_000)] {
+        let points = json!([{"x_nm":x,"y_nm":-10_000_000},{"x_nm":x,"y_nm":10_000_000}]);
+        s.apply(ADD_DRAWING, &json!({"layer":layer,"points":points,"closed":false,"stroke_nm":width,"expected_revision":s.revision()})).unwrap();
+    }
+    let ids: Vec<Uuid> = s.project().unwrap().boards().next().unwrap().drawings().into_iter().map(|drawing| drawing.id).collect();
+    let before = s.snapshot().unwrap();
+    let revision = s.revision();
+    s.apply(
+        SET_DRAWINGS,
+        &json!({"edits":[{"drawing":ids[0],"stroke_nm":500_000},{"drawing":ids[1],"stroke_nm":500_000}],"expected_revision":revision}),
+    )
+    .unwrap();
+    assert_eq!(s.revision(), revision + 1);
+    assert!(
+        s.project().unwrap().boards().next().unwrap().drawings().iter().all(|drawing| drawing.stroke_nm == Some(500_000)),
+        "both drawings receive the shared width"
+    );
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+
+    let revision = s.revision();
+    for invalid in [
+        json!({"edits":[{"drawing":ids[0],"stroke_nm":100_000},{"drawing":ids[0],"stroke_nm":100_000}]}),
+        json!({"edits":[{"drawing":ids[0],"stroke_nm":100_000},{"drawing":Uuid::from_u128(1),"stroke_nm":100_000}]}),
+        json!({"edits":[{"drawing":"not-a-uuid","stroke_nm":100_000}]}),
+        json!({"edits":[{"drawing":ids[0],"stroke_nm":1}]}),
+    ] {
+        assert!(s.apply(SET_DRAWINGS, &invalid).is_err(), "{invalid}");
+        assert_eq!(s.revision(), revision);
+        assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+    }
+    let current =
+        s.project().unwrap().boards().next().unwrap().drawings().into_iter().find(|drawing| drawing.id == ids[0]).unwrap().stroke_nm.unwrap();
+    s.apply(SET_DRAWINGS, &json!({"edits":[{"drawing":ids[0],"stroke_nm":current}],"expected_revision":revision})).unwrap();
+    assert_eq!(s.revision(), revision, "an unchanged width edit records nothing");
 }

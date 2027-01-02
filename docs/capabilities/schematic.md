@@ -20,6 +20,33 @@
   shared undo/save/reopen.
 - Compact/expanded selection properties with atomic reference/value/orientation and unit-aware X/Y
   edits for selected symbols, attached-wire movement and read-only terminal/library details.
+- Selecting two or more placed symbols shows one Properties form: shared values display normally,
+  differing Reference, Value, rotation, X/Y, designator lock, attributes and component fields show
+  **Mixed**, and overwriting a mixed field applies the new value to every selected symbol in one
+  undo step (`schematic.set_symbols_fields`) while untouched mixed fields retain each component's
+  value. Mixed pulldowns show **Mixed** with no option marked and mixed checkboxes are
+  indeterminate. Mixed references stay read-only until made unique; custom field text appearance
+  remains single-symbol.
+- Selecting two or more text notes shows one form for shared or **Mixed** text, height, rotation,
+  alignment and X/Y. Overwriting a mixed value applies it to every selected note in one undo step
+  (`schematic.set_texts`) while untouched fields keep each note's value; line breaks are normalized
+  as in a single-note edit.
+- Selecting two or more standalone sheet drawings shows shared or **Mixed** width and style. When
+  every drawing has the same shape kind and point count, their editable point coordinates (for
+  example X1/Y1 and X2/Y2 on lines and rectangles) are shared or **Mixed** too, and one edit moves
+  those points on every drawing together (`schematic.set_graphics`).
+- Selecting two or more contact net labels shows shared or **Mixed** name, scope, rotation and X/Y,
+  commits the differing fields together in one undo step (`schematic.set_net_labels`) with
+  connected-wire movement, and keeps the shared bulk net appearance and class controls below the
+  label fields.
+- Selecting two or more buses shows shared or **Mixed** point coordinates when their point counts
+  match and commits point edits across every selected bus in one undo step (`schematic.set_buses`).
+  Selecting bus entries shows X, Y and direction, with a mixed Direction pulldown and one atomic
+  `schematic.set_bus_entries` commit.
+- Selecting sheet symbols shows X, Y, width and height with unit-aware shared or **Mixed** fields,
+  moving or resizing every symbol and its pins in one `schematic.set_sheet_symbols` undo step.
+  Hierarchical labels show unique names read-only while mixed, plus Direction, Orientation, X and
+  Y; editing mixed fields distributes them through `schematic.set_hierarchical_labels`.
 - place, rotate, mirror horizontally or vertically about the symbol center with attached wires, edit
   standard/custom component fields and population/exclusion attributes, move/delete symbols.
 - edit references, values, component fields and footprint assignments on several components as

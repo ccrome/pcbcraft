@@ -152,7 +152,7 @@ pub(super) fn sole_via(target: pcbcraft_engine::board::view::BoardView<'_>, sele
 /// to commands and captures the selection for chooser requests. Length drafts belong to `view`,
 /// `revision` and the whole selection.
 /// Committed numeric fields take priority over a simultaneous net-chooser request.
-/// Mixed track widths show the first width and set all of them; vias
+/// Mixed track widths show "Mixed" and setting one sets all of them; vias
 /// of different sizes show "Mixed" and stay read-only, since each via field sends both sizes.
 /// Selected circular arcs come first through [`arc_properties`].
 /// While selected tracks meet at a sharp corner, "Corner radius" shows 0, and a committed radius
@@ -533,7 +533,7 @@ fn length_edit(
 ) -> (Option<i64>, bool) {
     let (label, salt, handle) = field;
     let id = ui.scope_id().with((label, salt));
-    let shown = units::edit_label(model_nm, unit);
+    let shown = if mixed { "Mixed".to_owned() } else { units::edit_label(model_nm, unit) };
     let pass = ui.ctx().cumulative_pass_nr();
     let fresh = || LengthDraft { text: shown.clone(), model_nm, unit, revision, pass, edited: false, error: None };
     let mut draft = ui
@@ -569,7 +569,7 @@ fn length_edit(
             response.surrender_focus();
             draft = fresh();
         } else if response.lost_focus() || (retain_hidden && draft.edited && draft.error.is_none() && !response.has_focus()) {
-            if !draft.edited || (draft.text == shown && !mixed) {
+            if draft.text == "Mixed" || !draft.edited || (draft.text == shown && !mixed) {
                 draft = fresh();
             } else {
                 match units::parse_length(&draft.text, unit) {

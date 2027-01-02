@@ -435,7 +435,7 @@ pub(crate) struct PlannedMove {
 
 impl PlannedMove {
     /// A request that moves nothing: no candidate, no moved footprints and no dragged tracks.
-    fn unchanged(project: &Project) -> Self {
+    pub(crate) fn unchanged(project: &Project) -> Self {
         Self {
             next: None,
             moved: std::collections::BTreeSet::new(),

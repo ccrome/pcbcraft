@@ -96,7 +96,7 @@ struct Draft {
     error: Option<String>,
 }
 
-/// A text field that shows the shared value, or an empty field with a "Mixed" hint. It returns
+/// A text field that shows the shared value, or "Mixed" when they differ. It returns
 /// the parsed value once, on Enter or when focus leaves with changed text. Untouched text
 /// submits nothing, Escape restores the shown value, and text that does not parse stays
 /// editable with its error. `salt` carries the selection and revision, so a draft never reaches
@@ -108,8 +108,8 @@ fn committed<T>(
     shown: Option<String>,
     parse: impl FnOnce(&str) -> Result<T, String>,
 ) -> Option<T> {
-    let hint = if shown.is_none() { "Mixed" } else { "" };
-    let shown = shown.unwrap_or_default();
+    let mixed = shown.is_none();
+    let shown = shown.unwrap_or_else(|| "Mixed".to_owned());
     let id = ui.scope_id().with((name, salt, &shown));
     let pass = ui.ctx().cumulative_pass_nr();
     let fresh = || Draft { text: shown.clone(), pass, edited: false, error: None };
@@ -117,7 +117,7 @@ fn committed<T>(
     draft.pass = pass;
     let mut value = None;
     ui.vertical(|ui| {
-        let response = controls::text_with_hint(ui, &mut draft.text, hint).accessible_name(name);
+        let response = controls::text(ui, &mut draft.text).accessible_name(name);
         automation::publish(ui, &response, handle);
         if response.gained_focus() {
             // Like the other committed Properties fields, focusing selects the value so typing replaces it.
@@ -139,7 +139,9 @@ fn committed<T>(
             response.surrender_focus();
             draft = fresh();
         } else if response.lost_focus() {
-            if draft.edited && draft.text != shown {
+            if mixed && draft.text == "Mixed" {
+                draft = fresh();
+            } else if draft.edited && draft.text != shown {
                 match parse(&draft.text) {
                     Ok(parsed) => (value, draft) = (Some(parsed), fresh()),
                     Err(error) => draft.error = Some(error),

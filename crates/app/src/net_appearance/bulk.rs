@@ -52,7 +52,11 @@ impl<T: Copy + PartialEq> Field<T> {
         };
         let response = controls::Choice::from_id_salt(label).selected_text(current).width(105.0).show_ui(ui, |ui| {
             for (mode, key, name) in options {
-                if MenuItem::new(name).named(&format!("{handle}:{key}")).choice(mode == self.mode).show(ui) {
+                let marked = match (self.mode, self.mixed) {
+                    (Mode::Keep, true) => false,
+                    _ => mode == self.mode,
+                };
+                if MenuItem::new(name).named(&format!("{handle}:{key}")).choice(marked).show(ui) {
                     self.mode = mode;
                 }
             }

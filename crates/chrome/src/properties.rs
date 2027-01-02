@@ -1,6 +1,8 @@
 //! Selection inspectors and detailed forms share the Craft field rhythm and hierarchy.
+mod mixed;
 use crate::{Tokens, fonts};
 use egui::{Align, Layout, RichText, Ui, vec2};
+pub use mixed::{Mixed, MixedField, named_mixed_checkbox, named_mixed_choice, named_mixed_rotation, named_mixed_text, named_mixed_text_area};
 
 /// Render a compact selected-object heading with a secondary value and no instructional copy.
 pub fn identity(ui: &mut Ui, reference: &str, value: &str) {

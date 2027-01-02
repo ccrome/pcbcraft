@@ -85,7 +85,9 @@ pub use board::assembly::variants::{
     CREATE_VARIANT, DELETE_VARIANT, INSPECT_VARIANTS, RENAME_VARIANT, SET_VARIANT_OVERRIDES, SET_VARIANT_POPULATION, SET_VARIANT_SUBSTITUTION,
 };
 pub use board::assembly_profile::{ADOPT_ASSEMBLY_PROFILE, PREVIEW_ASSEMBLY_PROFILE, SET_ASSEMBLY_PROFILE};
-pub use board::drawing::{ADD_DRAWING, DELETE_DRAWING, EDIT_OUTLINE_CORNERS, SET_DRAWING, SET_OUTLINE_DIMENSION, SET_OUTLINE_FROM_DRAWINGS};
+pub use board::drawing::{
+    ADD_DRAWING, DELETE_DRAWING, EDIT_OUTLINE_CORNERS, SET_DRAWING, SET_DRAWINGS, SET_OUTLINE_DIMENSION, SET_OUTLINE_FROM_DRAWINGS,
+};
 pub use board::drc::CHECK_DESIGN;
 pub use board::fabrication::{EXPORT_FABRICATION, INSPECT_PAD_OPENINGS};
 pub use board::fill::{REFILL_ZONES, UNFILL_ZONES};
@@ -107,6 +109,7 @@ pub use board::via_protection::SET_VIA_PROTECTION;
 pub use session_scope::{SessionScope, is_read_command};
 
 use board::{Board, FOOTPRINT_DEFINITION, Footprint, Pad};
+mod bulk;
 
 use std::{
     collections::BTreeMap,
@@ -329,6 +332,28 @@ enum ParamKind {
     CommentObject,
     /// Bulk component edit rows, one per `component-N`.
     PartFieldEdits,
+    /// Bulk placed-symbol edit rows, one per `symbol-N`.
+    SymbolFieldEdits,
+    /// Bulk footprint edit rows, one per `footprint-N`.
+    FootprintFieldEdits,
+    /// Bulk placed-pad edit rows, one per footprint and pad number.
+    PadEdits,
+    /// Bulk text-note edit rows, one per `text-N`.
+    SheetTextEdits,
+    /// Bulk sheet-drawing edit rows, one per `graphic-N`.
+    SheetGraphicEdits,
+    /// Bulk net-label edit rows, one per `net-label-N`.
+    NetLabelEdits,
+    /// Bulk bus edit rows, one per `bus-N`.
+    BusEdits,
+    /// Bulk bus-entry edit rows, one per `bus-entry-N`.
+    BusEntryEdits,
+    /// Bulk sheet-symbol edit rows, one per `sheet-symbol-N`.
+    SheetSymbolEdits,
+    /// Bulk hierarchical-label edit rows, one per `label-N`.
+    HierarchicalLabelEdits,
+    /// Bulk board-drawing edit rows, one per drawing UUID.
+    DrawingEdits,
     /// Reviewed footprint revision updates for `pcb.apply_footprint_revisions`.
     FootprintRevisionUpdates,
     OptionalNativeId,
@@ -489,6 +514,8 @@ enum ParamKind {
     ZoneMask,
     ZoneHoles,
     ZoneIds,
+    /// Bulk zone edit rows, one per zone UUID.
+    ZoneEdits,
     /// One to 64 unique copper layer UUIDs of one zone.
     ZoneLayers,
     /// A board rectangle `{min, max}` of bounded points with min no greater than max.
@@ -983,6 +1010,17 @@ impl ParamKind {
             Self::CommentAuthor => json!({"type":"string","minLength":1,"maxLength":review_comments::MAX_AUTHOR}),
             Self::CommentObject => review_comments::Object::schema(),
             Self::PartFieldEdits => part_instances::fields::edits_schema(),
+            Self::SymbolFieldEdits => schematic::multi_fields::edits_schema(),
+            Self::FootprintFieldEdits => board::multi_footprints::edits_schema(),
+            Self::PadEdits => board::padstack::edits_schema(),
+            Self::SheetTextEdits => sheet_text::edits_schema(),
+            Self::SheetGraphicEdits => sheet_graphics::edits_schema(),
+            Self::NetLabelEdits => net_labels::edits_schema(),
+            Self::BusEdits => buses::bus_edits_schema(),
+            Self::BusEntryEdits => buses::entry_edits_schema(),
+            Self::SheetSymbolEdits => hierarchy::sheet_edits_schema(),
+            Self::HierarchicalLabelEdits => hierarchy::label_edits_schema(),
+            Self::DrawingEdits => board::drawing::edits_schema(),
             Self::FootprintRevisionUpdates => library::sources::footprint_revision_updates_schema(),
             Self::UnconnectedPads => {
                 json!({"type":"array","maxItems":board::definition::MAX_PADS,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9+_-]{1,8}$"}})
@@ -1102,6 +1140,7 @@ impl ParamKind {
             Self::ZoneIds => {
                 json!({"type":"array","minItems":1,"maxItems":board::zones::MAX_ZONES,"uniqueItems":true,"items":Self::DrawingId.schema()})
             }
+            Self::ZoneEdits => board::zones::edits_schema(),
             Self::ZoneLayers => {
                 json!({"type":"array","minItems":1,"maxItems":board::zones::MAX_LAYERS,"uniqueItems":true,"items":non_nil_uuid_schema()})
             }
@@ -1800,6 +1839,17 @@ impl ParamKind {
                 .map(|_| ())
                 .map_err(|_| "must contain valid independent source settings or null"),
             Self::PartFieldEdits => part_instances::fields::validate_edits(value),
+            Self::SymbolFieldEdits => schematic::multi_fields::validate_edits(value),
+            Self::FootprintFieldEdits => board::multi_footprints::validate_edits(value),
+            Self::PadEdits => board::padstack::validate_edits(value),
+            Self::SheetTextEdits => sheet_text::validate_edits(value),
+            Self::SheetGraphicEdits => sheet_graphics::validate_edits(value),
+            Self::NetLabelEdits => net_labels::validate_edits(value),
+            Self::BusEdits => buses::validate_bus_edits(value),
+            Self::BusEntryEdits => buses::validate_bus_entry_edits(value),
+            Self::SheetSymbolEdits => hierarchy::validate_sheet_edits(value),
+            Self::HierarchicalLabelEdits => hierarchy::validate_label_edits(value),
+            Self::DrawingEdits => board::drawing::validate_edits(value),
             // `check_params` reports a refusal of one update with its own number and part instance.
             Self::FootprintRevisionUpdates => library::sources::validate_footprint_revision_updates(value).map_err(|refusal| match refusal {
                 library::sources::FootprintRevisionUpdatesRefusal::List(message) => message,
@@ -2172,6 +2222,7 @@ impl ParamKind {
                 })
                 .map(|_| ())
                 .ok_or("must contain 1–256 unique non-nil zone UUIDs"),
+            Self::ZoneEdits => board::zones::validate_edits(value),
             Self::ZoneLayers => value
                 .as_array()
                 .filter(|ids| {
@@ -3301,6 +3352,7 @@ pub const MIRROR_SYMBOL: &str = "schematic.mirror_symbol";
 pub const DELETE_SYMBOL: &str = "schematic.delete_symbol";
 /// Set component fields and optional placed-symbol coordinates/orientation in one undo step.
 pub const SET_SYMBOL_FIELDS: &str = "schematic.set_symbol_fields";
+pub use schematic::multi_fields::SET_SYMBOLS_FIELDS;
 /// `schematic.set_symbol_fields` parameters that edit the symbol; a request must name at least
 /// one of them, and each omitted one keeps its current state.
 const SYMBOL_FIELD_EDITS: [&str; 9] =
@@ -3319,6 +3371,7 @@ pub use board::update::{APPLY_UPDATE, CANCEL_UPDATE, PREVIEW_UPDATE, SET_REMOVAL
 pub use library::sources::{APPLY_FOOTPRINT_REVISION, APPLY_FOOTPRINT_REVISIONS, is_footprint_revision};
 /// Set a footprint's board-local position and counterclockwise whole-degree orientation atomically.
 pub const SET_FOOTPRINT_TRANSFORM: &str = "pcb.set_footprint_transform";
+pub use board::multi_footprints::SET_FOOTPRINTS;
 /// Move a placed footprint's reference without moving its physical package.
 pub const SET_FOOTPRINT_REFERENCE_OFFSET: &str = "pcb.set_footprint_reference_offset";
 /// Edit a placement's printed text and appearance independently of its component reference.
@@ -5663,7 +5716,19 @@ evaluates one width or gap trial; returns one status, the method block, the cove
     part_instances::commands::COMMANDS[0],
     part_instances::commands::COMMANDS[1],
     part_instances::fields::COMMAND,
+    schematic::multi_fields::COMMAND,
+    net_labels::COMMAND,
+    sheet_text::COMMAND,
+    sheet_graphics::COMMAND,
+    buses::SET_BUSES_COMMAND,
+    buses::SET_BUS_ENTRIES_COMMAND,
+    hierarchy::SET_SHEET_SYMBOLS_COMMAND,
+    hierarchy::SET_HIERARCHICAL_LABELS_COMMAND,
     part_instances::table::COMMAND,
+    board::multi_footprints::COMMAND,
+    board::padstack::SET_PADS_COMMAND,
+    board::drawing::SET_DRAWINGS_COMMAND,
+    board::zones::SET_ZONES_COMMAND,
     board::model_states::COMMAND,
     Command {
         id: board::zones::ADD_ZONE,
@@ -10944,18 +11009,23 @@ impl Session {
             sheets::DELETE_SHEET => self.project.as_ref().is_some_and(|p| p.sheets.len() > 1),
             net_labels::ADD
             | net_labels::SET
+            | net_labels::SET_NET_LABELS
             | net_labels::DELETE
             | sheet_text::ADD
             | sheet_text::SET
+            | sheet_text::SET_TEXTS
             | sheet_text::DELETE
             | sheet_graphics::ADD
             | sheet_graphics::SET
+            | sheet_graphics::SET_GRAPHICS
             | sheet_graphics::DELETE
             | buses::DRAW
             | buses::SET
             | buses::DELETE
             | buses::PLACE_ENTRY
             | buses::SET_ENTRY
+            | buses::SET_BUSES
+            | buses::SET_BUS_ENTRIES
             | buses::DELETE_ENTRY
             | buses::INSPECT
             | schematic::sheet_inspect::INSPECT_SHEET
@@ -10964,9 +11034,11 @@ impl Session {
             | hierarchy::RESIZE_SHEET
             | hierarchy::MOVE_SHEET
             | hierarchy::MOVE_SHEET_PIN
+            | hierarchy::SET_SHEET_SYMBOLS
             | hierarchy::REMOVE_SHEET
             | hierarchy::ADD_LABEL
             | hierarchy::EDIT_LABEL
+            | hierarchy::SET_HIERARCHICAL_LABELS
             | hierarchy::DELETE_LABEL
             | sheets::RENAME_SHEET
             | sheets::page::SET_PAGE
@@ -11062,6 +11134,7 @@ impl Session {
             | MIRROR_SYMBOL
             | DELETE_SYMBOL
             | SET_SYMBOL_FIELDS
+            | SET_SYMBOLS_FIELDS
             | annotation::PREVIEW
             | annotation::APPLY
             | sheet_split::PREVIEW
@@ -11086,7 +11159,9 @@ impl Session {
             | PLACE_ASSIGNED_FOOTPRINT
             | PLACE_ASSIGNED_FOOTPRINTS
             | board::padstack::SET_PAD_PROPERTIES
+            | board::padstack::SET_PADS
             | SET_FOOTPRINT_TRANSFORM
+            | SET_FOOTPRINTS
             | PLACE_NEAR_PAD
             | ARRANGE_ON_CIRCLE
             | PLACE_FOOTPRINT_ARRAY
@@ -11121,6 +11196,7 @@ impl Session {
             | SET_SILKSCREEN
             | board::zones::ADD_ZONE
             | board::zones::SET_ZONE
+            | board::zones::SET_ZONES
             | board::zones::DELETE_ZONES
             | board::zones::reshape::SPLIT_ZONE
             | board::zones::reshape::MERGE_ZONES
@@ -11128,6 +11204,7 @@ impl Session {
             | board::zones::reshape::COPY_ZONE
             | ADD_DRAWING
             | SET_DRAWING
+            | SET_DRAWINGS
             | DELETE_DRAWING
             | EDIT_OUTLINE_CORNERS
             | board::artwork_import::IMPORT_ARTWORK
@@ -12470,6 +12547,7 @@ impl Session {
                 let detached = if board::transform::leaves_tracks(params) { Some(self.detached_tracks(&planned)?) } else { None };
                 (planned, detached.map(|detached| ("detached_tracks", detached)))
             }
+            SET_FOOTPRINTS => (self.planned_footprints(params)?, None),
             PLACE_NEAR_PAD => {
                 let (planned, placement) = self.placed_near_pad(params)?;
                 (planned, Some(("placement", placement)))
@@ -12979,7 +13057,9 @@ impl Session {
                 | PLACE_ASSIGNED_FOOTPRINTS
                 | PLACE_FOOTPRINT
                 | board::padstack::SET_PAD_PROPERTIES
+                | board::padstack::SET_PADS
                 | SET_FOOTPRINT_TRANSFORM
+                | SET_FOOTPRINTS
                 | PLACE_NEAR_PAD
                 | ARRANGE_ON_CIRCLE
                 | PLACE_FOOTPRINT_ARRAY
@@ -13003,6 +13083,7 @@ impl Session {
                 | SET_SILKSCREEN
                 | board::zones::ADD_ZONE
                 | board::zones::SET_ZONE
+                | board::zones::SET_ZONES
                 | board::zones::DELETE_ZONES
                 | board::zones::reshape::SPLIT_ZONE
                 | board::zones::reshape::MERGE_ZONES
@@ -13010,6 +13091,7 @@ impl Session {
                 | board::zones::reshape::COPY_ZONE
                 | ADD_DRAWING
                 | SET_DRAWING
+                | SET_DRAWINGS
                 | DELETE_DRAWING
                 | EDIT_OUTLINE_CORNERS
                 | board::artwork_import::IMPORT_ARTWORK
@@ -13240,6 +13322,7 @@ impl Session {
                 | MIRROR_SYMBOL
                 | DELETE_SYMBOL
                 | SET_SYMBOL_FIELDS
+                | SET_SYMBOLS_FIELDS
                 | annotation::PREVIEW
                 | annotation::APPLY
                 | clipboard::blocks::CAPTURE
@@ -13266,7 +13349,9 @@ impl Session {
                 | PLACE_ASSIGNED_FOOTPRINT
                 | PLACE_ASSIGNED_FOOTPRINTS
                 | board::padstack::SET_PAD_PROPERTIES
+                | board::padstack::SET_PADS
                 | SET_FOOTPRINT_TRANSFORM
+                | SET_FOOTPRINTS
                 | PLACE_NEAR_PAD
                 | ARRANGE_ON_CIRCLE
                 | PLACE_FOOTPRINT_ARRAY
@@ -13476,9 +13561,16 @@ impl Session {
                 self.export_netlist()?;
             }
             net_labels::ADD | net_labels::SET | net_labels::DELETE => self.edit_net_label(id, params)?,
+            net_labels::SET_NET_LABELS => self.set_net_labels(params)?,
             sheet_text::ADD | sheet_text::SET | sheet_text::DELETE => self.created = self.edit_text(id, params)?,
+            sheet_text::SET_TEXTS => {
+                self.set_texts(params)?;
+            }
             sheet_graphics::ADD | sheet_graphics::SET | sheet_graphics::DELETE => self.edit_graphic(id, params)?,
+            sheet_graphics::SET_GRAPHICS => self.set_graphics(params)?,
             buses::DRAW | buses::SET | buses::DELETE | buses::PLACE_ENTRY | buses::SET_ENTRY | buses::DELETE_ENTRY => self.edit_bus(id, params)?,
+            buses::SET_BUSES => self.set_buses(params)?,
+            buses::SET_BUS_ENTRIES => self.set_bus_entries(params)?,
             buses::INSPECT => {
                 self.inspect_buses(params)?;
             }
@@ -13494,6 +13586,8 @@ impl Session {
             | hierarchy::ADD_LABEL
             | hierarchy::EDIT_LABEL
             | hierarchy::DELETE_LABEL => self.created = self.edit_hierarchy(id, params)?,
+            hierarchy::SET_SHEET_SYMBOLS => self.set_sheet_symbols(params)?,
+            hierarchy::SET_HIERARCHICAL_LABELS => self.set_hierarchical_labels(params)?,
             PLACE_RESISTOR => {
                 let resistor = self
                     .libraries
@@ -13590,6 +13684,7 @@ impl Session {
             MIRROR_SYMBOL => self.mirror_symbol(params)?,
             DELETE_SYMBOL => self.delete_symbol(params)?,
             SET_SYMBOL_FIELDS => self.set_symbol_fields(params)?,
+            SET_SYMBOLS_FIELDS => self.set_symbols_fields(params)?,
             annotation::PREVIEW => {
                 self.preview_annotation(params)?;
             }
@@ -13626,8 +13721,12 @@ impl Session {
             PLACE_ASSIGNED_FOOTPRINTS => self.place_assigned_footprints(params)?,
             PLACE_FOOTPRINT => self.place_footprint(params)?,
             board::padstack::SET_PAD_PROPERTIES => self.set_pad_properties(params)?,
+            board::padstack::SET_PADS => self.set_pads(params)?,
             SET_FOOTPRINT_TRANSFORM => {
                 self.set_footprint_transform(params)?;
+            }
+            SET_FOOTPRINTS => {
+                self.set_footprints(params)?;
             }
             PLACE_NEAR_PAD => {
                 // Published here so that `apply` alone reports the edit to the observer.
@@ -13710,12 +13809,14 @@ impl Session {
             board::zones::ADD_ZONE | board::zones::SET_ZONE | board::zones::DELETE_ZONES => {
                 self.edit_zone(id, params)?;
             }
+            board::zones::SET_ZONES => self.set_zones(params)?,
             _ if board::zones::reshape::handles(id) => {
                 self.reshape_zones(id, params)?;
             }
             ADD_DRAWING | SET_DRAWING | DELETE_DRAWING => {
                 self.edit_board_drawing(id, params)?;
             }
+            SET_DRAWINGS => self.set_drawings(params)?,
             SET_OUTLINE_FROM_DRAWINGS => {
                 self.set_outline_from_drawings(params)?;
             }
@@ -15286,7 +15387,7 @@ fn places_footprints(id: &str) -> bool {
 /// `pcb.set_footprint_transform`, `pcb.place_near_pad`, `pcb.arrange_on_circle`, `pcb.swap_footprints`, `pcb.copy_block_layout`, and `pcb.align_footprints` except set-pitch distribution,
 /// which runs through the prepared copper path and answers like other copper edits.
 pub fn reports_dragged_tracks(id: &str, params: &Value) -> bool {
-    matches!(id, SET_FOOTPRINT_TRANSFORM | PLACE_NEAR_PAD | ARRANGE_ON_CIRCLE | SWAP_FOOTPRINTS | COPY_BLOCK_LAYOUT)
+    matches!(id, SET_FOOTPRINT_TRANSFORM | SET_FOOTPRINTS | PLACE_NEAR_PAD | ARRANGE_ON_CIRCLE | SWAP_FOOTPRINTS | COPY_BLOCK_LAYOUT)
         || (id == ALIGN_FOOTPRINTS && !board::track::preparation::can_prepare_copper_edit(id, params))
 }
 

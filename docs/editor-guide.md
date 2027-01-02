@@ -888,6 +888,61 @@ or the single selected component when the pointer is elsewhere. Opening a link
 changes neither the project nor undo history; text entry, dialogs and active tools
 retain their keyboard input. Local document paths remain plain field values.
 
+### Edit several same-type objects
+
+Select two or more symbols of the same type (for example `R1` and `R2`) and the
+**Properties** card shows one shared form instead of a count. Values every object
+shares display normally; values that differ display **Mixed**. A mixed text field
+selects **Mixed** when you focus it, so typing replaces the marker and the new
+value applies to every selected symbol. A mixed pulldown shows **Mixed** in its
+trigger and opens without marking an option; choosing one applies it to all.
+Mixed checkboxes show the indeterminate state and activate to checked. Untouched
+mixed fields keep each object's own value. **Apply changes** commits value,
+designator lock, rotation, X/Y, population/exclusion attributes and component
+fields in one undo step; **Reset changes** discards the draft. A mixed **Reference**
+is read-only because references must remain unique, and custom field text
+appearance stays a single-symbol setting.
+
+The same shared form is used for other homogeneous schematic selections:
+
+- Two or more text notes share text, height, rotation, alignment and X/Y; mixed
+  text keeps line breaks when you apply a new note body.
+- Two or more standalone drawings share width and style, plus their point
+  coordinates when they have the same shape kind and point count.
+- Two or more contact net labels share name, scope, rotation and X/Y, with the
+  bulk net appearance and class controls remaining below the label fields.
+- Two or more buses share point coordinates when their point counts match; bus
+  entries share X, Y and direction; sheet symbols share X, Y, width and height;
+  and hierarchical labels share direction, orientation and X/Y while their unique
+  names stay read-only when mixed.
+
+Each form commits its changed fields in one undo step, and **Reset changes**
+restores every mixed marker without touching the project. Mixed pulldowns open
+without marking an option until you choose the value common to all selected
+objects.
+
+Selecting two or more board footprints shows the same mixed-value behavior for
+component value, X, Y, rotation and side, followed by the shared reference text
+settings. Each field commits to every selected footprint in one undo step. The
+side pulldown shows **Mixed** while placements differ and top/bottom appear only
+when all selected footprints share a side. Board-only placements keep value
+read-only.
+
+Selecting two or more board drawings shows their shared or **Mixed** layer,
+chain, vertex count and line width. Overwriting a mixed line width commits to
+every selected drawing in one undo step (`pcb.set_drawings`); hairline and
+QR-code drawings keep their own width read-only.
+
+Selecting two or more copper zones shows their shared or **Mixed** net, fill
+pattern and fill settings, with each zone's copper layers shown read-only.
+Overwriting a mixed setting commits to every selected zone in one undo step
+(`pcb.set_zones`).
+
+Selecting two or more inspected pads shows their shared or **Mixed** shape,
+width, height, angle, corner radius, drill diameter and copper binding.
+Overwriting a common geometry field commits to every selected pad in one undo
+step (`pcb.set_pads`); custom pad shapes and unmatched drills stay read-only.
+
 ### BOM-only parts
 
 The **BOM-only parts** tab of the expanded form attaches hardware such as screws,

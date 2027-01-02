@@ -7,6 +7,7 @@
 //! A note may hold several lines separated by `\n`. It stays one object: it moves, turns,
 //! selects and edits as a whole, and each line is drawn as its own run of library lettering,
 //! [`line_pitch_nm`] apart (see [`Text::lines`]).
+use crate::bulk::Row;
 use crate::library_graphics::{Fill, Geometry, Graphic};
 use crate::schematic::{Point, TextAlign};
 use crate::*;
@@ -17,6 +18,8 @@ use std::collections::BTreeSet;
 pub const ADD: &str = "schematic.place_text";
 /// Change a note's text, appearance, orientation or position.
 pub const SET: &str = "schematic.set_text";
+/// Change text, appearance, orientation or position of several notes in one undo step.
+pub const SET_TEXTS: &str = "schematic.set_texts";
 /// Remove a note.
 pub const DELETE: &str = "schematic.delete_text";
 /// Per-sheet limit independent of component, wire and label counts.
@@ -38,6 +41,91 @@ pub const HEIGHT_RANGE_NM: std::ops::RangeInclusive<i64> = 100_000..=10_000_000;
 /// multi-line text keeps its layout as one note.
 pub fn line_pitch_nm(height_nm: i64) -> i64 {
     height_nm.saturating_mul(161).saturating_add(50) / 100
+}
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const COMMAND: Command = Command {
+    id: SET_TEXTS,
+    title: "Edit Multiple Texts",
+    summary: "Edit text, height, quarter-turn orientation, alignment and position on several named text notes in one undo step. Each row addresses one note; omitted members keep their current values. Text is normalized as Place Text does. The whole edit is validated first; one refused row changes nothing. Undoable.",
+    params: &[
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per text note ID: optional text, height_nm, rotation, align, x_nm and y_nm. Omitted members keep their current values",
+            kind: ParamKind::SheetTextEdits,
+        },
+        crate::EXPECTED_REVISION,
+    ],
+};
+
+/// One text note's requested changes. Omitted members keep their current state.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextEdit {
+    id: String,
+    text: Option<String>,
+    x_nm: Option<i64>,
+    y_nm: Option<i64>,
+    rotation: Option<u16>,
+    height_nm: Option<i64>,
+    align: Option<TextAlign>,
+}
+
+/// Publish the row shape for the command catalog and generated contracts.
+pub(crate) fn edits_schema() -> Value {
+    bulk::edits_schema(
+        MAX_TEXTS,
+        ("id", ParamKind::SheetTextId.schema()),
+        &[
+            ("text", ParamKind::Text.schema()),
+            ("x_nm", ParamKind::Coordinate.schema()),
+            ("y_nm", ParamKind::Coordinate.schema()),
+            ("rotation", ParamKind::Rotation.schema()),
+            ("height_nm", ParamKind::TextHeight.schema()),
+            ("align", ParamKind::TextAlign.schema()),
+        ],
+    )
+}
+
+impl bulk::Row for TextEdit {
+    type Id = u64;
+
+    fn identity(&self) -> Option<Self::Id> {
+        schematic::wiring::parse_id(&self.id, "text-")
+    }
+
+    fn label(&self) -> &str {
+        &self.id
+    }
+}
+
+/// Parse the bounded row list. Explicit nulls are refused where the schema has no null, and an
+/// ID must use the canonical `text-N` form.
+fn parse_edits(value: &Value) -> Result<Vec<TextEdit>, &'static str> {
+    let edits = bulk::parse_edits::<TextEdit>(value, MAX_TEXTS, &[], "rows take id, text, x_nm, y_nm, rotation, height_nm and align")?;
+    for edit in &edits {
+        if schematic::wiring::parse_id(&edit.id, "text-").is_none() {
+            return Err("rows name a text note as text-N");
+        }
+        if edit.rotation.is_some_and(|degrees| !matches!(degrees, 0 | 90 | 180 | 270)) {
+            return Err("rotation must be 0, 90, 180 or 270 degrees");
+        }
+        if edit.height_nm.is_some_and(|nm| !HEIGHT_RANGE_NM.contains(&nm)) {
+            return Err("text height must be from 100000 to 10000000 nanometres");
+        }
+        if edit.x_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+            || edit.y_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+        {
+            return Err("coordinates must be within the schematic bounds");
+        }
+    }
+    Ok(edits)
+}
+
+/// Check the row list for catalog validation.
+pub(crate) fn validate_edits(value: &Value) -> Result<(), &'static str> {
+    parse_edits(value).map(|_| ())
 }
 
 /// The text a command stores: `\r\n` line breaks become `\n`, and blank lines (empty or only
@@ -246,6 +334,56 @@ fn optional<T: serde::de::DeserializeOwned>(params: &Value, key: &str, current: 
 }
 
 impl Session {
+    /// Apply every row to a candidate, validate the complete result, then publish it as one undo
+    /// step. A refused row refuses all rows; an unchanged request publishes nothing.
+    pub(crate) fn set_texts(&mut self, params: &Value) -> Result<(), CommandError> {
+        bulk::apply_edits::<TextEdit>(
+            self,
+            params,
+            MAX_TEXTS,
+            &[],
+            "rows take id, text, x_nm, y_nm, rotation, height_nm and align",
+            |project, edits, _| {
+                let mut project = project.clone();
+                let mut changed = false;
+                for edit in edits {
+                    let id = edit.identity().ok_or_else(|| CommandError::InvalidParams(format!("{}: invalid text ID", edit.id)))?;
+                    let index = project
+                        .texts
+                        .iter()
+                        .position(|text| text.id == id)
+                        .ok_or_else(|| CommandError::NotFound(format!("{}: unknown text on this sheet", edit.id)))?;
+                    let current = project.texts[index].clone();
+                    let mut text = current.clone();
+                    if let Some(body) = &edit.text {
+                        text.text = normalize(body);
+                    }
+                    if let Some(x_nm) = edit.x_nm {
+                        text.at.x_nm = x_nm;
+                    }
+                    if let Some(y_nm) = edit.y_nm {
+                        text.at.y_nm = y_nm;
+                    }
+                    if let Some(rotation) = edit.rotation {
+                        text.rotation = rotation;
+                    }
+                    if let Some(height_nm) = edit.height_nm {
+                        text.height_nm = height_nm;
+                    }
+                    if let Some(align) = edit.align {
+                        text.align = align;
+                    }
+                    text.validate().map_err(|error| CommandError::InvalidParams(format!("{}: {error}", edit.id)))?;
+                    if text != current {
+                        Arc::make_mut(&mut project.sheet_mut().texts)[index] = text;
+                        changed = true;
+                    }
+                }
+                Ok(changed.then_some(project))
+            },
+        )
+    }
+
     /// Place, edit or delete one note as a single undo step. The text is tidied by
     /// [`normalize`] first. Unknown or foreign IDs, invalid text and stale revisions leave the
     /// snapshot intact; an unchanged edit records nothing. Returns the new note for

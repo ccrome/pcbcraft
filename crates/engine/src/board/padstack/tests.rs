@@ -966,3 +966,48 @@ fn the_properties_description_covers_every_pad_property() {
     let (_, example) = described.split_once("Example: ").unwrap();
     assert_eq!(check_properties(&serde_json::from_str(example).unwrap()), Ok(()));
 }
+
+/// Several pads change their board-local geometry in one undo step; duplicate, unknown and
+/// malformed rows preserve the snapshot and history, and an unchanged request records nothing.
+#[test]
+fn set_pads_is_atomic_and_changes_shared_geometry() {
+    use serde_json::json;
+    let mut session = placed_padstack(FRONT_LAND, OPPOSITE_LAND);
+    let board = session.project().unwrap().boards().next().unwrap();
+    let footprint = board.footprints().next().unwrap().id.clone();
+    let mut first = board.pad_properties(&footprint, "1").unwrap().effective.clone();
+    first.width_nm = 2_000_000;
+    first.height_nm = 2_000_000;
+    let mut second = board.pad_properties(&footprint, "2").unwrap().effective.clone();
+    second.width_nm = 2_000_000;
+    second.height_nm = 2_000_000;
+    let before = session.snapshot().unwrap();
+    let revision = session.revision();
+    session
+        .apply(
+            SET_PADS,
+            &json!({"edits":[{"footprint":footprint,"pad":"1","properties":first},{"footprint":footprint,"pad":"2","properties":second}],"expected_revision":revision}),
+        )
+        .unwrap();
+    assert_eq!(session.revision(), revision + 1);
+    let board = session.project().unwrap().boards().next().unwrap();
+    assert!(board.footprints().next().unwrap().pads.iter().all(|pad| pad.size_nm == (2_000_000, 2_000_000)), "both pads receive the shared geometry");
+    session.apply("edit.undo", &serde_json::Value::Null).unwrap();
+    crate::assert_same_content(&before, &session.snapshot().unwrap());
+
+    let revision = session.revision();
+    let board = session.project().unwrap().boards().next().unwrap();
+    let valid = board.pad_properties(&footprint, "1").unwrap().effective.clone();
+    for invalid in [
+        json!({"edits":[{"footprint":footprint,"pad":"1","properties":valid},{"footprint":footprint,"pad":"1","properties":valid}]}),
+        json!({"edits":[{"footprint":footprint,"pad":"1","properties":valid},{"footprint":footprint,"pad":"99","properties":valid}]}),
+        json!({"edits":[{"footprint":footprint,"pad":"1","properties":{}}]}),
+        json!({"edits":[{"footprint":"footprint-99999","pad":"1","properties":valid}]}),
+    ] {
+        assert!(session.apply(SET_PADS, &invalid).is_err(), "{invalid}");
+        assert_eq!(session.revision(), revision);
+        crate::assert_same_content(&before, &session.snapshot().unwrap());
+    }
+    session.apply(SET_PADS, &json!({"edits":[{"footprint":footprint,"pad":"1","properties":valid}],"expected_revision":revision})).unwrap();
+    assert_eq!(session.revision(), revision, "an unchanged pad edit records nothing");
+}

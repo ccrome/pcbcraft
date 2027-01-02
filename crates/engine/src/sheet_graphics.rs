@@ -5,6 +5,7 @@
 //! connectivity, checks, netlists, wire healing and the wire tool, so one that crosses or
 //! touches a wire, pin or junction changes no connection. Its outline uses the library drawing
 //! rules, so the canvas, extents and PDF export agree.
+use crate::bulk::Row;
 use crate::library_graphics::{Fill, Geometry, Graphic};
 use crate::schematic::Point;
 use crate::*;
@@ -15,6 +16,8 @@ use std::collections::BTreeSet;
 pub const ADD: &str = "schematic.place_graphic";
 /// Change a drawing's shape, line width or line style.
 pub const SET: &str = "schematic.set_graphic";
+/// Change shape, line width or line style of several drawings in one undo step.
+pub const SET_GRAPHICS: &str = "schematic.set_graphics";
 /// Remove a drawing.
 pub const DELETE: &str = "schematic.delete_graphic";
 /// Per-sheet limit independent of component, wire, label and text counts.
@@ -29,6 +32,77 @@ pub const STROKE_RANGE_NM: std::ops::RangeInclusive<i64> = 10_000..=2_000_000;
 const MIN_PATTERN_NM: i64 = 254_000;
 /// Most dash or dot periods along one drawing's outline; a longer pattern is drawn solid.
 const MAX_PIECES: usize = 20_000;
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const COMMAND: Command = Command {
+    id: SET_GRAPHICS,
+    title: "Edit Multiple Drawings",
+    summary: "Change shape, line width or line style on several standalone sheet drawings in one undo step. Each row addresses one drawing; omitted members keep their current values. Shapes are normalized as Edit Drawing does. The whole edit is validated first; one refused row changes nothing. Undoable.",
+    params: &[
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per drawing ID: optional shape, stroke_width_nm and style. Omitted members keep their current values",
+            kind: ParamKind::SheetGraphicEdits,
+        },
+        crate::EXPECTED_REVISION,
+    ],
+};
+
+/// One drawing's requested changes. Omitted members keep their current state.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphicEdit {
+    id: String,
+    shape: Option<Shape>,
+    stroke_width_nm: Option<i64>,
+    style: Option<LineStyle>,
+}
+
+/// Publish the row shape for the command catalog and generated contracts.
+pub(crate) fn edits_schema() -> Value {
+    bulk::edits_schema(
+        MAX_GRAPHICS,
+        ("id", ParamKind::SheetGraphicId.schema()),
+        &[
+            ("shape", ParamKind::GraphicShape.schema()),
+            ("stroke_width_nm", ParamKind::GraphicStroke.schema()),
+            ("style", ParamKind::LineStyle.schema()),
+        ],
+    )
+}
+
+impl bulk::Row for GraphicEdit {
+    type Id = u64;
+
+    fn identity(&self) -> Option<Self::Id> {
+        schematic::wiring::parse_id(&self.id, "graphic-")
+    }
+
+    fn label(&self) -> &str {
+        &self.id
+    }
+}
+
+/// Parse the bounded row list. Explicit nulls are refused where the schema has no null, and an
+/// ID must use the canonical `graphic-N` form.
+fn parse_edits(value: &Value) -> Result<Vec<GraphicEdit>, &'static str> {
+    let edits = bulk::parse_edits::<GraphicEdit>(value, MAX_GRAPHICS, &[], "rows take id, shape, stroke_width_nm and style")?;
+    for edit in &edits {
+        if schematic::wiring::parse_id(&edit.id, "graphic-").is_none() {
+            return Err("rows name a drawing as graphic-N");
+        }
+        if edit.stroke_width_nm.is_some_and(|nm| !STROKE_RANGE_NM.contains(&nm)) {
+            return Err("stroke width must be from 10000 to 2000000 nanometres");
+        }
+    }
+    Ok(edits)
+}
+
+/// Check the row list for catalog validation.
+pub(crate) fn validate_edits(value: &Value) -> Result<(), &'static str> {
+    parse_edits(value).map(|_| ())
+}
 
 /// How a drawing's line is stroked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +419,40 @@ fn optional<T: serde::de::DeserializeOwned>(params: &Value, key: &str, current: 
 }
 
 impl Session {
+    /// Apply every row to a candidate, validate the complete result, then publish it as one undo
+    /// step. A refused row refuses all rows; an unchanged request publishes nothing.
+    pub(crate) fn set_graphics(&mut self, params: &Value) -> Result<(), CommandError> {
+        bulk::apply_edits::<GraphicEdit>(self, params, MAX_GRAPHICS, &[], "rows take id, shape, stroke_width_nm and style", |project, edits, _| {
+            let mut project = project.clone();
+            let mut changed = false;
+            for edit in edits {
+                let id = edit.identity().ok_or_else(|| CommandError::InvalidParams(format!("{}: invalid drawing ID", edit.id)))?;
+                let index = project
+                    .graphics
+                    .iter()
+                    .position(|graphic| graphic.id == id)
+                    .ok_or_else(|| CommandError::NotFound(format!("{}: unknown drawing on this sheet", edit.id)))?;
+                let current = project.graphics[index].clone();
+                let mut graphic = current.clone();
+                if let Some(shape) = &edit.shape {
+                    graphic.shape = shape.clone().normalized();
+                }
+                if let Some(width) = edit.stroke_width_nm {
+                    graphic.stroke_width_nm = width;
+                }
+                if let Some(style) = edit.style {
+                    graphic.style = style;
+                }
+                graphic.validate().map_err(|error| CommandError::InvalidParams(format!("{}: {error}", edit.id)))?;
+                if graphic != current {
+                    Arc::make_mut(&mut project.sheet_mut().graphics)[index] = graphic;
+                    changed = true;
+                }
+            }
+            Ok(changed.then_some(project))
+        })
+    }
+
     /// Draw, edit or delete one drawing as a single undo step. Unknown or foreign IDs, invalid
     /// shapes and stale revisions leave the snapshot intact; an unchanged edit records nothing.
     /// A new drawing needs a shape; an edit keeps each omitted property.

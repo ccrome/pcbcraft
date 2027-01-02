@@ -10,12 +10,6 @@ fn local(h: &Harness<'_, PcbApp>, id: &str) -> (Option<Text>, Point) {
     (footprint.reference_text.clone(), footprint.reference_offset)
 }
 
-/// How many times the window paints `text`, such as a dropdown's shown choice or a field's hint.
-fn painted(h: &Harness<'_, PcbApp>, text: &str) -> usize {
-    let shapes = &h.output().shapes;
-    shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Text(shape) if shape.galley.text() == text)).count()
-}
-
 /// With two footprints selected, a live client finds the reference settings by name, sees which
 /// differ, and each named edit changes one setting on both footprints in one undo step. Positions
 /// and custom text stay, Reset restores inheritance, and a refusal names the footprint and
@@ -89,10 +83,9 @@ fn properties_edit_reference_settings_of_several_footprints() {
     assert_eq!(enabled(&mut h, &target("font:reset")), Some(true));
     assert_eq!(enabled(&mut h, &target("rotation:reset")), Some(false));
     // Font, height and stroke width differ between the two footprints; the rest agree.
-    assert_eq!(painted(&h, "Mixed"), 3, "font, height and stroke width");
     assert_eq!(h.get_by_label("Reference font").value().as_deref(), Some("Mixed"));
     assert_eq!(h.get_by_label("Reference visibility").value().as_deref(), Some("Shown"));
-    assert_eq!(h.get_by_label("Reference height").value().as_deref(), Some(""));
+    assert_eq!(h.get_by_label("Reference height").value().as_deref(), Some("Mixed"));
     assert_eq!(h.get_by_label("Reference rotation").value().as_deref(), Some("0°"));
 
     // One choice changes the font of both and nothing else, in one undo step.
@@ -117,7 +110,7 @@ fn properties_edit_reference_settings_of_several_footprints() {
     assert_eq!((h.state().session.revision(), h.state().message.clone()), (revision, None), "Escape applied the typed height");
     assert_eq!((local(&h, &first), local(&h, &second)), (old_first.clone(), old_second.clone()));
     assert_eq!(h.state().views.active.board.selection.len(), 2);
-    assert_eq!(h.get_by_label("Reference height").value().as_deref(), Some(""));
+    assert_eq!(h.get_by_label("Reference height").value().as_deref(), Some("Mixed"));
 
     // A display unit change drops a typed length, so "0.1" typed as millimetres is never read as mils.
     click(&mut h, target("height"));

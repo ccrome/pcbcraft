@@ -218,7 +218,9 @@ open entry ends show the dangling-end mark.
 and `schematic.delete_bus` removes it. `schematic.place_bus_entry` takes the bus
 point (`x_nm`, `y_nm`) and a `direction` (`up_right`, `down_right`, `down_left`
 or `up_left`, on the sheet's Y-down axis); `schematic.set_bus_entry` moves or
-turns one and `schematic.delete_bus_entry` removes it. Each takes the sheet,
+`schematic.set_bus_entries` moves or turns several in one undo step, and
+`schematic.delete_bus_entry` removes one. `schematic.set_buses` replaces several
+buses' points in one undo step. Each takes the sheet,
 `expected_revision` and `dry_run`, and is one undo step. The item lists of
 `schematic.move_items`, `schematic.mirror_items`, `schematic.delete_items`,
 `schematic.copy`, `schematic.cut` and `schematic.split_sheet` take optional
@@ -305,6 +307,15 @@ removes the label and directly attached wires in one undoable transaction.
 Each of the three accepts `dry_run: true`: the edit is validated, nothing changes,
 and the reply lists every native document the edit would change, before and after,
 with any new identities marked provisional.
+
+`schematic.set_net_labels` edits `name`, `style`, `shape`, `rotation`, `x_nm` and
+`y_nm` on several labels at once. Each `edits` row addresses one `id`; omitted
+members keep that label's value, explicit `shape: null` clears a global shape,
+and `keep_connected` with optional `auto_heal` carries touching wires for every
+moved contact label. The complete batch is validated before one undo step is
+recorded. Selecting two or more contact labels shows the same shared or
+**Mixed** Properties form and keeps bulk net appearance and class controls below
+its label fields.
 
 Supply the sheet UUID when more than one sheet exists. Inspect `net_labels` for
 text-label records and endpoints such as `{"net_label":"net-label-7"}`.

@@ -10,6 +10,7 @@ pub mod align;
 mod connections;
 pub mod fields;
 pub mod label_pins;
+pub(crate) mod multi_fields;
 pub mod net_changes;
 pub mod overlaps;
 pub mod pins;

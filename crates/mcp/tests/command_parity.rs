@@ -710,10 +710,27 @@ fn schematic_cases(coverage: &mut Coverage) {
                 Edit,
                 json!({"id":bus,"points":[{"x_nm":0,"y_nm":-25_400_000},{"x_nm":50_800_000,"y_nm":-25_400_000}],"expected_revision":null}),
             ),
+            (
+                "schematic.set_buses",
+                Edit,
+                json!({"edits":[{"id":bus,"points":[{"x_nm":0,"y_nm":-27_940_000},{"x_nm":25_400_000,"y_nm":-27_940_000}]}],"expected_revision":null}),
+            ),
             ("schematic.set_bus_entry", Edit, json!({"id":entry,"x_nm":5_080_000,"y_nm":-25_400_000,"direction":"up_left","expected_revision":null})),
+            (
+                "schematic.set_bus_entries",
+                Edit,
+                json!({"edits":[{"id":entry,"x_nm":5_080_000,"y_nm":-25_400_000,"direction":"up_left"}],"expected_revision":null}),
+            ),
             ("schematic.set_graphic", Edit, json!({"id":graphic,"stroke_width_nm":254_000,"expected_revision":null})),
+            ("schematic.set_graphics", Edit, json!({"edits":[{"id":graphic,"stroke_width_nm":254_000,"style":"dashed"}],"expected_revision":null})),
             ("schematic.set_net_label", Edit, json!({"id":label,"name":"RESET","style":"local","x_nm":0,"y_nm":10_160_000,"expected_revision":null})),
+            (
+                "schematic.set_net_labels",
+                Edit,
+                json!({"edits":[{"id":label,"name":"RESET","style":"local","x_nm":0,"y_nm":10_160_000}],"expected_revision":null}),
+            ),
             ("schematic.set_symbol_fields", Edit, json!({"symbol":a,"reference":"R10","value":"2k2","expected_revision":null})),
+            ("schematic.set_symbols_fields", Edit, json!({"edits":[{"symbol":a,"value":"3k3"},{"symbol":b,"value":"3k3"}],"expected_revision":null})),
             ("schematic.set_no_connect", Edit, json!({"target":unused_pin,"marked":true,"expected_revision":null})),
             ("schematic.waive_erc_finding", Edit, json!({"finding":open_pin,"reason":"Not used","expected_revision":null})),
             ("schematic.set_wires_locked", Edit, json!({"items":{"symbols":[],"wires":[wire]},"locked":true,"expected_revision":null})),
@@ -731,6 +748,10 @@ fn schematic_cases(coverage: &mut Coverage) {
     waived.open_snapshot(s.snapshot().unwrap());
     seed(&mut waived, "schematic.waive_erc_finding", json!({"finding":open_pin,"reason":"Not used"}));
     coverage.run(&waived, &[("schematic.remove_erc_waiver", Edit, json!({"finding":open_pin,"expected_revision":null}))]);
+    let mut text = Session::default();
+    text.execute("project.new", &json!({})).unwrap();
+    let note = seed(&mut text, "schematic.place_text", json!({"text":"Note","x_nm":0,"y_nm":0}))["project"]["schematic"]["texts"][0]["id"].clone();
+    coverage.run(&text, &[("schematic.set_texts", Edit, json!({"edits":[{"id":note,"text":"Edited"}],"expected_revision":null}))]);
     // Run history commands against history created by the adapters, not the fixture session.
     let mut pair = Pair::open(&s);
     let initial = pair.inspect();
@@ -941,10 +962,20 @@ fn hierarchy_cases(coverage: &mut Coverage) {
     coverage.run(&s, &[
         ("schematic.delete_hierarchical_label", CaptureEdit, json!({"sheet":child,"id":label,"expected_revision":null})),
         ("schematic.edit_hierarchical_label", Edit, json!({"sheet":child,"id":label,"name":"SENSE","direction":"input","x_nm":1_270_000,"y_nm":0,"expected_revision":null})),
+        (
+            "schematic.set_hierarchical_labels",
+            Edit,
+            json!({"sheet":child,"edits":[{"id":label,"direction":"output","orientation":"down","x_nm":1_270_000}],"expected_revision":null}),
+        ),
         ("schematic.move_sheet", Edit, json!({"sheet":parent,"id":block,"x_nm":1_270_000,"y_nm":2_540_000,"expected_revision":null})),
         ("schematic.move_sheet_pin", Edit, json!({"sheet":parent,"id":block,"pin":label,"x_nm":5_080_000,"y_nm":0,"expected_revision":null})),
         ("schematic.remove_sheet", CaptureEdit, json!({"sheet":parent,"id":block,"expected_revision":null})),
         ("schematic.resize_sheet", Edit, json!({"sheet":parent,"id":block,"x_nm":-1_270_000,"y_nm":-2_540_000,"width_nm":30_480_000,"height_nm":20_320_000,"expected_revision":null})),
+        (
+            "schematic.set_sheet_symbols",
+            Edit,
+            json!({"sheet":parent,"edits":[{"id":block,"x_nm":1_270_000,"y_nm":0,"width_nm":30_480_000}],"expected_revision":null}),
+        ),
         ("sheet.delete", CaptureEdit, json!({"sheet":child,"expected_revision":null})),
     ]);
     let mut merge = Session::default();
@@ -1142,6 +1173,7 @@ fn board_cases(coverage: &mut Coverage) {
             ("pcb.set_copper_locked", Edit, json!({"board":board,"tracks":[track],"locked":true,"expected_revision":null})),
             ("pcb.set_dimension_follow", Revision, json!({"board":board,"mode":"keep_layout","expected_revision":null})),
             ("pcb.set_drawing", Edit, json!({"drawing":drawing,"points":[a,b,c],"closed":true,"expected_revision":null})),
+            ("pcb.set_drawings", Edit, json!({"edits":[{"drawing":drawing,"stroke_nm":200_000}],"expected_revision":null})),
             ("pcb.set_footprint_reference_offset", Edit, json!({"footprint":footprint,"offset":{"x_nm":500_000,"y_nm":0},"expected_revision":null})),
             ("pcb.set_footprint_reference_text", Edit, json!({"footprint":footprint,"appearance":{"visible":false},"expected_revision":null})),
             ("pcb.set_footprint_reference_settings", Edit, json!({"footprints":[footprint],"set":{"height_nm":800_000},"expected_revision":null})),
@@ -1149,6 +1181,11 @@ fn board_cases(coverage: &mut Coverage) {
                 "pcb.set_footprint_transform",
                 EditWith(&["dragged_tracks", "courtyard_overlaps"]),
                 json!({"footprint":footprint,"x_nm":8_000_000,"y_nm":10_000_000,"rotation":90,"expected_revision":null}),
+            ),
+            (
+                "pcb.set_footprints",
+                EditWith(&["dragged_tracks", "courtyard_overlaps"]),
+                json!({"board":board,"edits":[{"footprint":footprint,"value":"4.7k","rotation":90,"side":"back"}],"expected_revision":null}),
             ),
             (
                 "pcb.set_outline_dimension",
@@ -1216,6 +1253,17 @@ fn board_cases(coverage: &mut Coverage) {
     seed(&mut s, "schematic.connect_pins", json!({"from":terminal(0, "1"),"to":terminal(1, "1")}));
     seed(&mut s, "schematic.connect_pins", json!({"from":terminal(1, "2"),"to":terminal(2, "1")}));
     let pad = |index: usize| json!({"footprint":parts[index].1,"pad":"1"});
+    let board_view = s.project().unwrap().boards().next().unwrap();
+    let mut pad_properties = board_view.pad_properties(parts[0].1.as_str().unwrap(), "1").unwrap().effective.clone();
+    pad_properties.width_nm += 100_000;
+    coverage.run(
+        &s,
+        &[(
+            "pcb.set_pads",
+            Edit,
+            json!({"board":board,"edits":[{"footprint":parts[0].1,"pad":"1","properties":pad_properties}],"expected_revision":null}),
+        )],
+    );
     coverage
         .run(&s, &[("pcb.resolve_connectivity", Payload("pads"), json!({"board":board,"target":{"kind":"pad","footprint":parts[0].1,"pad":"1"}}))]);
     coverage.run(&s, &[("pcb.inspect_pad_openings", Payload("openings"), json!({"target":pad(0),"side":"front"}))]);
@@ -1582,6 +1630,14 @@ fn stitch_zones_cases(coverage: &mut Coverage) {
     seed(&mut s, "pcb.add_zone", json!({"layer":copper[1],"target":target,"points":rect(8, 1, 19, 14)}));
     let zones: Vec<_> = s.project().unwrap().boards().next().unwrap().zones().iter().map(|z| z.id).collect();
     assert_eq!(zones.len(), 2);
+    coverage.run(
+        &s,
+        &[(
+            "pcb.set_zones",
+            Edit,
+            json!({"board":board,"edits":[{"zone":zones[0],"options":{"priority":3,"thermal_gap_nm":250000,"spoke_width_nm":250000,"connection":"solid","min_island_area_nm2":0}}],"expected_revision":null}),
+        )],
+    );
 
     let group = "22222222-2222-4222-8222-222222222222";
     let mut pair = Pair::open(&s);

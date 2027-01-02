@@ -51,6 +51,12 @@ two opposite corners), line width and style (solid, dashed or dotted).
 **Apply changes** commits them as one step; a refused edit keeps its reason
 beside the fields and changes nothing. Widths range from 0.01 mm to 2 mm.
 
+Selecting two or more drawings shows one shared Properties form for width and
+style; when every drawing has the same shape kind and point count, their point
+coordinates are shared or **Mixed** too. Editing a mixed field applies it to
+every selected drawing in one undo step (`schematic.set_graphics`), while
+untouched mixed fields keep each drawing's value.
+
 A drawing may extend beyond the paper but not beyond the schematic area. Every
 segment of a line needs a nonzero length.
 
@@ -90,6 +96,7 @@ The editor and MCP clients use the same revision-checked commands:
 | --- | --- |
 | `schematic.place_graphic` | `shape`, optional `stroke_width_nm` and `style` (`solid`, `dashed` or `dotted`) |
 | `schematic.set_graphic` | `id` (`graphic-<n>`), optional `shape`, `stroke_width_nm` and `style`; omitted properties keep their values |
+| `schematic.set_graphics` | `edits`: one row per `id` with optional `shape`, `stroke_width_nm` and `style`; omitted members keep their values and the whole batch is one undo step |
 | `schematic.delete_graphic` | `id` |
 
 A `shape` is `{"kind":"line","points":[…]}` with 2 to 64 points, or

@@ -1,4 +1,5 @@
 use crate::schematic::GRID_NM as G;
+use crate::sheet_text::SET_TEXTS;
 use crate::*;
 
 /// Exercise catalog validation and revision checks for every authored test operation.
@@ -444,4 +445,47 @@ fn move_to_new_sheet_carries_selected_text() {
         .to_string();
     assert!(refused.contains("Text notes move to a new sheet only with a symbol or net label"), "{refused}");
     assert_eq!(s.revision(), revision);
+}
+
+/// Several notes change text, appearance and position in one undo step; an omitted member keeps
+/// its value, and a refused row leaves the snapshot and history untouched.
+#[test]
+fn set_texts_is_atomic_and_preserves_omitted_members() {
+    let mut s = session();
+    let sheet = s.project().unwrap().sheet_target();
+    let first = place(&mut s, sheet, "First", 0, 0);
+    let second = place(&mut s, sheet, "Second", 4 * G, 2 * G);
+    let before = s.snapshot().unwrap();
+    let revision = s.revision();
+    apply(
+        &mut s,
+        SET_TEXTS,
+        json!({"sheet":sheet.id(),"edits":[
+            {"id":first,"text":"Shared","rotation":90,"height_nm":2_000_000},
+            {"id":second,"text":"Shared","rotation":90,"height_nm":2_000_000,"x_nm":8 * G}
+        ]}),
+    );
+    assert_eq!(s.revision(), revision + 1);
+    let records = texts(&s, sheet);
+    assert_eq!(records[0]["text"], "Shared");
+    assert_eq!(records[1]["text"], "Shared");
+    assert_eq!(records[0]["rotation"], 90);
+    assert_eq!(records[1]["rotation"], 90);
+    assert_eq!(records[1]["at"], json!({"x_nm":8 * G,"y_nm":2 * G}));
+    assert_eq!(records[0]["at"], json!({"x_nm":0,"y_nm":0}), "an omitted coordinate keeps its value");
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+
+    let revision = s.revision();
+    for invalid in [
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"text":"Valid"},{"id":first,"text":"Again"}]}),
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"text":"Valid"},{"id":second,"height_nm":1}]}),
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"text":"Valid"},{"id":"text-99999","text":"Unknown"}]}),
+    ] {
+        assert!(s.apply(SET_TEXTS, &invalid).is_err(), "{invalid}");
+        assert_eq!(s.revision(), revision);
+        assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+    }
+    apply(&mut s, SET_TEXTS, json!({"sheet":sheet.id(),"edits":[{"id":first,"text":"First"}]}));
+    assert_eq!(s.revision(), revision, "an unchanged edit records nothing");
 }

@@ -532,3 +532,81 @@ fn save_name_adoption_invalidates_only_changed_electrical_erc() {
         assert_eq!(s.erc_report().is_none(), variable);
     }
 }
+
+/// Several named anchors change name, scope, shape, orientation and position in one undo step;
+/// omitted members keep their values, explicit `shape: null` clears a global shape, and a
+/// refused row leaves the snapshot and history untouched.
+#[test]
+fn set_net_labels_is_atomic_and_supports_shape_changes() {
+    let mut s = session();
+    let sheet = s.project().unwrap().sheet_target();
+    apply(&mut s, ADD, json!({"sheet":sheet.id(),"name":"A","style":"global","shape":"input","x_nm":0,"y_nm":0,"rotation":90}));
+    apply(&mut s, ADD, json!({"sheet":sheet.id(),"name":"B","style":"global","shape":"passive","x_nm":4 * G,"y_nm":2 * G}));
+    let labels = s.project().unwrap().for_sheet(sheet).unwrap().net_labels().to_vec();
+    let first = labels[0].object_id();
+    let second = labels[1].object_id();
+    let before = s.snapshot().unwrap();
+    let revision = s.revision();
+    apply(
+        &mut s,
+        SET_NET_LABELS,
+        json!({"sheet":sheet.id(),"edits":[
+            {"id":first,"name":"SHARED","style":"global","shape":"output","rotation":270,"x_nm":6 * G},
+            {"id":second,"name":"SHARED","style":"global","shape":null,"rotation":270,"x_nm":6 * G}
+        ]}),
+    );
+    assert_eq!(s.revision(), revision + 1);
+    let updated = s.project().unwrap().for_sheet(sheet).unwrap().net_labels().to_vec();
+    assert_eq!(updated[0].name, "SHARED");
+    assert_eq!(updated[1].name, "SHARED");
+    assert_eq!(updated[0].shape, Some(Shape::Output));
+    assert_eq!(updated[1].shape, None, "an explicit null clears the shape");
+    assert_eq!((updated[0].rotation, updated[1].rotation), (270, 270));
+    assert_eq!(updated[0].at, Point { x_nm: 6 * G, y_nm: 0 }, "an omitted coordinate keeps its value");
+    assert_eq!(updated[1].at, Point { x_nm: 6 * G, y_nm: 2 * G });
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+
+    let revision = s.revision();
+    for invalid in [
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"name":"Valid"},{"id":first,"name":"Again"}]}),
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"name":"Valid"},{"id":"net-label-99999","name":"Unknown"}]}),
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"name":"Valid"},{"id":second,"style":"local","shape":"input"}]}),
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"name":"Valid"},{"id":second,"rotation":45}]}),
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"name":null}]}),
+    ] {
+        assert!(s.apply(SET_NET_LABELS, &invalid).is_err(), "{invalid}");
+        assert_eq!(s.revision(), revision);
+        assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+    }
+    apply(&mut s, SET_NET_LABELS, json!({"sheet":sheet.id(),"edits":[{"id":first,"name":"A","shape":"input","rotation":90,"x_nm":0}]}));
+    assert_eq!(s.revision(), revision, "an unchanged edit records nothing");
+}
+
+/// Multi-label moves can carry touching wires for every moved contact label in one undo step.
+#[test]
+fn set_net_labels_moves_contact_labels_with_keep_connected() {
+    let mut s = session();
+    let sheet = s.project().unwrap().sheet_target();
+    apply(&mut s, PLACE_RESISTOR, json!({"sheet":sheet.id(),"x_nm":-20 * G,"y_nm":0}));
+    let pin = s.project().unwrap().symbols()[0].terminals()[1];
+    let origin = Point { x_nm: 0, y_nm: 0 };
+    apply(&mut s, DRAW_WIRE, json!({"sheet":sheet.id(),"from":pin.inspect(),"to":origin,"bends":[]}));
+    apply(&mut s, ADD, json!({"sheet":sheet.id(),"name":"GND","style":"global","x_nm":origin.x_nm,"y_nm":origin.y_nm}));
+    let id = s.project().unwrap().for_sheet(sheet).unwrap().net_labels()[0].object_id();
+    let before = s.snapshot().unwrap();
+    let destination = Point { x_nm: origin.x_nm + 6 * G, y_nm: origin.y_nm + 8 * G };
+    apply(
+        &mut s,
+        SET_NET_LABELS,
+        json!({"sheet":sheet.id(),"edits":[{"id":id,"x_nm":destination.x_nm,"y_nm":destination.y_nm,"rotation":90}],"keep_connected":true}),
+    );
+    let after = s.snapshot().unwrap();
+    assert_eq!(after.net_labels()[0].at, destination);
+    let wire = &after.wires()[0];
+    assert!(wire.endpoints().contains(&WireEndpoint::NetLabel(after.net_labels()[0].id)));
+    assert_eq!(after.wire_path(wire).last(), Some(&destination));
+    assert_eq!(after.electrical_connectivity().net_for(pin).unwrap(), &[pin]);
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+}
