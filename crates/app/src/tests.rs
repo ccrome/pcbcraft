@@ -95,6 +95,7 @@ mod label_pins;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod manufacturing;
 mod mirror;
+mod multi_properties;
 mod multiple_sheets;
 mod multiunit;
 mod net_appearance;

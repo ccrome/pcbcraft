@@ -320,6 +320,78 @@ fn hierarchy_and_physical_footprints_round_trip_together() {
     assert_eq!(encode_documents(reopened).unwrap(), saved);
 }
 
+/// Several sheet symbols move and resize in one undo step; omitted fields keep their values and
+/// a refused size or unknown row leaves the snapshot and history untouched.
+#[test]
+fn set_sheet_symbols_is_atomic_and_preserves_omitted_geometry() {
+    let mut s = Session::default();
+    s.apply("project.new", &json!({})).unwrap();
+    let parent = s.project().unwrap().sheet_target();
+    apply(&mut s, CREATE_CHILD, json!({"sheet":parent.id(),"name":"One","x_nm":0,"y_nm":0}));
+    apply(&mut s, CREATE_CHILD, json!({"sheet":parent.id(),"name":"Two","x_nm":20_320_000,"y_nm":20_320_000}));
+    let before = s.snapshot().unwrap();
+    let ids: Vec<String> = s.project().unwrap().sheet_symbols().iter().map(|block| format!("sheet-symbol-{}", block.id)).collect();
+    let original_size = s.project().unwrap().sheet_symbol_size(&s.project().unwrap().sheet_symbols()[0]);
+    let revision = s.revision();
+    apply(&mut s, SET_SHEET_SYMBOLS, json!({"sheet":parent.id(),"edits":[{"id":ids[0],"x_nm":2_540_000,"width_nm":25_400_000},{"id":ids[1]}]}));
+    assert_eq!(s.revision(), revision + 1);
+    let blocks = s.project().unwrap().sheet_symbols();
+    assert_eq!(blocks[0].at, Point { x_nm: 2_540_000, y_nm: 0 });
+    assert_eq!(s.project().unwrap().sheet_symbol_size(&blocks[0]), Point { x_nm: 25_400_000, y_nm: original_size.y_nm });
+    assert_eq!(blocks[1].at, Point { x_nm: 20_320_000, y_nm: 20_320_000 });
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+
+    let revision = s.revision();
+    for invalid in [
+        json!({"sheet":parent.id(),"edits":[{"id":ids[0],"x_nm":0},{"id":ids[0],"x_nm":0}]}),
+        json!({"sheet":parent.id(),"edits":[{"id":ids[0],"x_nm":0},{"id":"sheet-symbol-99999","x_nm":0}]}),
+        json!({"sheet":parent.id(),"edits":[{"id":ids[0],"width_nm":1}]}),
+    ] {
+        assert!(s.apply(SET_SHEET_SYMBOLS, &invalid).is_err(), "{invalid}");
+        assert_eq!(s.revision(), revision);
+        assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+    }
+    apply(&mut s, SET_SHEET_SYMBOLS, json!({"sheet":parent.id(),"edits":[{"id":ids[0],"x_nm":0}]}));
+    assert_eq!(s.revision(), revision, "an unchanged sheet edit records nothing");
+}
+
+/// Several hierarchical labels turn, change facing and move in one undo step; unique names and
+/// free pin slots are validated together, and a refused batch changes nothing.
+#[test]
+fn set_hierarchical_labels_is_atomic_and_keeps_names_unique() {
+    let mut s = Session::default();
+    s.apply("project.new", &json!({})).unwrap();
+    apply(&mut s, ADD_LABEL, json!({"name":"A","direction":"input","x_nm":0,"y_nm":0}));
+    apply(&mut s, ADD_LABEL, json!({"name":"B","direction":"output","x_nm":0,"y_nm":4 * schematic::GRID_NM}));
+    let before = s.snapshot().unwrap();
+    let ids: Vec<String> = s.project().unwrap().hierarchical_labels().iter().map(|label| format!("label-{}", label.id)).collect();
+    let revision = s.revision();
+    apply(&mut s, SET_HIERARCHICAL_LABELS, json!({"edits":[{"id":ids[0],"direction":"output","orientation":"down","x_nm":2_540_000},{"id":ids[1]}]}));
+    assert_eq!(s.revision(), revision + 1);
+    let labels = s.project().unwrap().hierarchical_labels();
+    let first = labels.iter().find(|label| format!("label-{}", label.id) == ids[0]).unwrap();
+    assert_eq!((first.name.as_str(), first.direction, first.orientation()), ("A", Direction::Output, schematic::PinOrientation::Down));
+    assert_eq!(first.at, Point { x_nm: 2_540_000, y_nm: 0 });
+    assert_ne!(first.slot, labels.iter().find(|label| format!("label-{}", label.id) == ids[1]).unwrap().slot);
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+
+    let revision = s.revision();
+    for invalid in [
+        json!({"edits":[{"id":ids[0],"name":"SAME"},{"id":ids[1],"name":"SAME"}]}),
+        json!({"edits":[{"id":ids[0],"name":"A"},{"id":"label-99999","name":"B"}]}),
+        json!({"edits":[{"id":ids[0],"direction":"sideways"}]}),
+        json!({"edits":[{"id":ids[0],"orientation":"diagonal"}]}),
+    ] {
+        assert!(s.apply(SET_HIERARCHICAL_LABELS, &invalid).is_err(), "{invalid}");
+        assert_eq!(s.revision(), revision);
+        assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+    }
+    apply(&mut s, SET_HIERARCHICAL_LABELS, json!({"edits":[{"id":ids[0],"name":"A","x_nm":0}]}));
+    assert_eq!(s.revision(), revision, "an unchanged label edit records nothing");
+}
+
 mod net_joins;
 mod orientation;
 mod sheet_pins;

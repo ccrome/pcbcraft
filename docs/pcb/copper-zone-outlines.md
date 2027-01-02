@@ -502,6 +502,13 @@ UUIDs in `zones`. All three take `expected_revision` and an optional explicit
 path. Unknown/foreign targets, malformed geometry and stale requests leave the
 snapshot and history unchanged.
 
+`pcb.set_zones` applies the same `target`, `layers` and complete `options` to
+several zones in one undo step. Each `edits` row names one `zone` UUID; omitted
+members keep that zone's current value, and the whole batch is validated before
+publication. Selecting several zones in Properties shows their shared or
+**Mixed** net and fill settings through this command; each zone's copper layers
+stay visible read-only.
+
 Four more commands change whole outlines, with the same `expected_revision` and
 optional `board`:
 

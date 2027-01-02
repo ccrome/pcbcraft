@@ -269,6 +269,31 @@ In schematic Properties, use `properties:VIEW_ID:KIND:OBJECT_ID` to discover
 fields for a symbol, text note, net label, or sheet. Sheet parameter fields
 include `:parameter:sheet:value:NAME` or `:parameter:project:value:NAME`
 under the sheet prefix.
+A multi-object selection publishes a stable form instead of per-object fields:
+`properties:VIEW_ID:symbols`, `properties:VIEW_ID:texts`,
+`properties:VIEW_ID:graphics`, `properties:VIEW_ID:net_labels`,
+`properties:VIEW_ID:buses`, `properties:VIEW_ID:bus_entries`,
+`properties:VIEW_ID:sheet_symbols` and `properties:VIEW_ID:hierarchical_labels` for
+two or more same-type schematic objects, and `properties:VIEW_ID:footprints` for
+two or more selected board footprints. They publish `:value`, `:x`, `:y`, `:rotation`,
+the applicable text, height, alignment, drawing-point, bus-point, direction,
+orientation, size, scope, attribute and side controls, with `:apply` and `:reset`
+on the schematic forms. Mixed pulldowns show **Mixed** and publish `{handle}:{option}`
+targets; choosing one applies that value to every selected object. A multi-net-label
+selection also publishes the shared bulk net appearance controls under
+`net_properties:VIEW_ID:bulk:...`.
+Two or more selected board drawings publish `properties:VIEW_ID:drawings` with
+read-only `:layer`, `:chain` and `:vertices` targets and an editable `:width`
+target when all selected drawings carry a physical stroke, plus `:apply` and
+`:reset` on the shared draft.
+Two or more selected board zones publish `properties:VIEW_ID:zones` with `:net`,
+`:priority`, `:connection`, `:clearance`, `:thermal_gap`, `:spoke_width`,
+`:min_island_area`, `:remove_islands`, `:unconnected_area`, `:min_width` and
+`:fill`, plus read-only `:layers` and the shared `:apply`/`:reset` actions.
+Two or more inspected pads publish `properties:VIEW_ID:pads` with `:shape`,
+`:width`, `:height`, `:angle`, `:corner_radius`, `:drill` and `:copper`, plus
+the shared `:apply`/`:reset` actions. Fields that cannot be shared stay
+read-only.
 Dismissible workspace cards publish `panel:TITLE:close` on the header ×, including
 when collapsed. Use the displayed title, such as `panel:Browser:close` or
 `panel:Net Inspector:close`. This leaves existing body actions available when expanded.

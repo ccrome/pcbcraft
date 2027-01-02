@@ -900,3 +900,53 @@ fn crossing_holes_are_refused_in_zone_terms() {
     assert!(material(&exterior, &[square(2, 2, 8, 8), square(10, 10, 15, 15)]).is_ok());
     assert_eq!(material(&exterior, &[square(30, 30, 35, 35)]).unwrap_err(), "Zone holes must be strictly inside the exterior.");
 }
+
+/// Several zones change fill options and copper layers in one undo step; omitted members stay
+/// unchanged and refused rows preserve the snapshot and history.
+#[test]
+fn set_zones_is_atomic_and_preserves_omitted_members() {
+    let mut s = fixture();
+    let first = add_params(&s);
+    edit(&mut s, ADD_ZONE, first).unwrap();
+    let mut second = add_params(&s);
+    second["options"] = json!(Options { priority: 2, connection: Connection::Solid, ..Options::default() });
+    edit(&mut s, ADD_ZONE, second).unwrap();
+    let ids: Vec<Uuid> = s.project().unwrap().board.zones.iter().map(|zone| zone.id).collect();
+    let copper: Vec<Uuid> = s
+        .project()
+        .unwrap()
+        .board_view(s.project().unwrap().board_target().unwrap())
+        .unwrap()
+        .setup()
+        .unwrap()
+        .layers()
+        .iter()
+        .filter(|layer| layer.purpose == super::super::setup::LayerPurpose::Copper)
+        .map(|layer| layer.id)
+        .collect();
+    let options = Options { priority: 5, connection: Connection::Solid, ..Options::default() };
+    let before = s.snapshot().unwrap();
+    let revision = s.revision();
+    edit(&mut s, SET_ZONES, json!({"edits":[{"zone":ids[0],"layers":[copper[1]],"options":options},{"zone":ids[1],"options":options}]})).unwrap();
+    assert_eq!(s.revision(), revision + 1);
+    let zones = &s.project().unwrap().board.zones;
+    assert_eq!(zones[0].layers, [copper[1]]);
+    assert!(zones.iter().all(|zone| zone.options == options));
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+
+    let revision = s.revision();
+    for invalid in [
+        json!({"edits":[{"zone":ids[0],"options":options},{"zone":ids[0],"options":options}]}),
+        json!({"edits":[{"zone":ids[0],"options":options},{"zone":Uuid::nil(),"options":options}]}),
+        json!({"edits":[{"zone":ids[0],"options":Options { priority: 1001, ..Options::default() }}]}),
+        json!({"edits":[{"zone":ids[0],"layers":[]}]}),
+    ] {
+        assert!(s.apply(SET_ZONES, &invalid).is_err(), "{invalid}");
+        assert_eq!(s.revision(), revision);
+        assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+    }
+    let current = s.project().unwrap().board.zones[0].options.clone();
+    edit(&mut s, SET_ZONES, json!({"edits":[{"zone":ids[0],"options":current}]})).unwrap();
+    assert_eq!(s.revision(), revision, "an unchanged zone edit records nothing");
+}

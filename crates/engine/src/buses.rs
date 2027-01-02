@@ -11,6 +11,7 @@
 //! or several members, or whose wire end touches several nets, is reported by inspection and by the electrical rules check, as are a
 //! bus without a label and a bus whose labels name different members.
 
+use crate::bulk::Row;
 use crate::erc::waivers::{self, Screen};
 use crate::net_labels::{Style, bus};
 use crate::schematic::{GRID_NM, MirrorAxis, Point, WireEndpoint};
@@ -28,6 +29,10 @@ pub const DELETE: &str = "schematic.delete_bus";
 pub const PLACE_ENTRY: &str = "schematic.place_bus_entry";
 /// Move a bus entry or change its direction.
 pub const SET_ENTRY: &str = "schematic.set_bus_entry";
+/// Change the points of several buses in one undo step.
+pub const SET_BUSES: &str = "schematic.set_buses";
+/// Move or turn several bus entries in one undo step.
+pub const SET_BUS_ENTRIES: &str = "schematic.set_bus_entries";
 /// Remove one bus entry.
 pub const DELETE_ENTRY: &str = "schematic.delete_bus_entry";
 /// Read the sheet's buses, their names and members, and each entry's assignment.
@@ -43,6 +48,145 @@ pub const MAX_POINTS: usize = wire::MAX_BENDS + 2;
 pub const ENTRY_SIZE_NM: i64 = 2 * GRID_NM;
 /// Most detailed findings in one check; totals still count every finding.
 pub const MAX_FINDINGS: usize = 200;
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const SET_BUSES_COMMAND: Command = Command {
+    id: SET_BUSES,
+    title: "Edit Multiple Buses",
+    summary: "Replace the points of several buses in one undo step. Each row addresses one bus; omitted points keep its current geometry. Every bus is validated before anything changes. Undoable.",
+    params: &[
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per bus ID: optional points. Omitted points keep the current geometry",
+            kind: ParamKind::BusEdits,
+        },
+        crate::EXPECTED_REVISION,
+    ],
+};
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const SET_BUS_ENTRIES_COMMAND: Command = Command {
+    id: SET_BUS_ENTRIES,
+    title: "Edit Multiple Bus Entries",
+    summary: "Move or turn several bus entries in one undo step. Each row addresses one entry; omitted members keep their current value. Every entry is validated before anything changes. Undoable.",
+    params: &[
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per bus-entry ID: optional x_nm, y_nm and direction. Omitted members keep their current values",
+            kind: ParamKind::BusEntryEdits,
+        },
+        crate::EXPECTED_REVISION,
+    ],
+};
+
+/// One bus's requested replacement points.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BusEdit {
+    id: String,
+    points: Option<Vec<Point>>,
+}
+
+/// One bus entry's requested changes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BusEntryEdit {
+    id: String,
+    x_nm: Option<i64>,
+    y_nm: Option<i64>,
+    direction: Option<String>,
+}
+
+impl Row for BusEdit {
+    type Id = u64;
+
+    fn identity(&self) -> Option<Self::Id> {
+        schematic::wiring::parse_id(&self.id, "bus-")
+    }
+
+    fn label(&self) -> &str {
+        &self.id
+    }
+}
+
+impl Row for BusEntryEdit {
+    type Id = u64;
+
+    fn identity(&self) -> Option<Self::Id> {
+        schematic::wiring::parse_id(&self.id, "bus-entry-")
+    }
+
+    fn label(&self) -> &str {
+        &self.id
+    }
+}
+
+/// Publish the row shape for the command catalog and generated contracts.
+pub(crate) fn bus_edits_schema() -> Value {
+    bulk::edits_schema(MAX_BUSES, ("id", ParamKind::BusId.schema()), &[("points", ParamKind::BusPoints.schema())])
+}
+
+/// Publish the bus-entry row shape for the command catalog and generated contracts.
+pub(crate) fn entry_edits_schema() -> Value {
+    bulk::edits_schema(
+        MAX_ENTRIES,
+        ("id", ParamKind::BusEntryId.schema()),
+        &[("x_nm", ParamKind::Coordinate.schema()), ("y_nm", ParamKind::Coordinate.schema()), ("direction", ParamKind::BusEntryDirection.schema())],
+    )
+}
+
+/// Parse and validate a bounded bus row list.
+fn parse_bus_edits(value: &Value) -> Result<Vec<BusEdit>, &'static str> {
+    let edits = bulk::parse_edits::<BusEdit>(value, MAX_BUSES, &[], "rows take id and points")?;
+    for edit in &edits {
+        if edit.identity().is_none() {
+            return Err("rows name a bus as bus-N");
+        }
+        if let Some(points) = &edit.points {
+            if !(2..=MAX_POINTS).contains(&points.len()) {
+                return Err("a bus has 2 to 66 points");
+            }
+            if !points.iter().all(wire::valid_point) {
+                return Err("bus points must lie within the schematic bounds");
+            }
+            if points.windows(2).any(|leg| leg[0] == leg[1] || (leg[0].x_nm != leg[1].x_nm && leg[0].y_nm != leg[1].y_nm)) {
+                return Err("bus legs must be nonzero and horizontal or vertical");
+            }
+        }
+    }
+    Ok(edits)
+}
+
+/// Parse and validate a bounded bus-entry row list.
+fn parse_bus_entry_edits(value: &Value) -> Result<Vec<BusEntryEdit>, &'static str> {
+    let edits = bulk::parse_edits::<BusEntryEdit>(value, MAX_ENTRIES, &[], "rows take id, x_nm, y_nm and direction")?;
+    for edit in &edits {
+        if edit.identity().is_none() {
+            return Err("rows name a bus entry as bus-entry-N");
+        }
+        if edit.x_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+            || edit.y_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+        {
+            return Err("coordinates must be within the schematic bounds");
+        }
+        if edit.direction.as_deref().is_some_and(|direction| Direction::parse(direction).is_none()) {
+            return Err("direction must be up_right, down_right, down_left or up_left");
+        }
+    }
+    Ok(edits)
+}
+
+/// Check bus rows for catalog validation.
+pub(crate) fn validate_bus_edits(value: &Value) -> Result<(), &'static str> {
+    parse_bus_edits(value).map(|_| ())
+}
+
+/// Check bus-entry rows for catalog validation.
+pub(crate) fn validate_bus_entry_edits(value: &Value) -> Result<(), &'static str> {
+    parse_bus_entry_edits(value).map(|_| ())
+}
 
 /// Which way an entry leaves its bus, toward its wire end, on the Y-down sheet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -743,6 +887,76 @@ impl Session {
         }
         self.change(project)?;
         Ok(())
+    }
+
+    /// Replace the points of several buses in one revision-checked undo step. Every row is
+    /// validated before the candidate is published; an unchanged batch records nothing.
+    pub(crate) fn set_buses(&mut self, params: &Value) -> Result<(), CommandError> {
+        crate::bulk::apply_edits::<BusEdit>(self, params, MAX_BUSES, &[], "rows take id and points", |project, edits, _| {
+            let mut next = project.clone();
+            let mut changed = false;
+            for edit in edits {
+                let id = edit.identity().ok_or_else(|| CommandError::InvalidParams(format!("{}: invalid bus ID", edit.id)))?;
+                let index = next
+                    .buses
+                    .iter()
+                    .position(|bus| bus.id == id)
+                    .ok_or_else(|| CommandError::NotFound(format!("{}: unknown bus on this sheet", edit.id)))?;
+                if let Some(points) = &edit.points {
+                    let bus = Bus { id, points: points.clone() };
+                    bus.validate().map_err(CommandError::InvalidParams)?;
+                    if next.buses[index] != bus {
+                        Arc::make_mut(&mut next.sheet_mut().buses)[index] = bus;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                next.validate_buses().map_err(CommandError::InvalidParams)?;
+                Ok(Some(next))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    /// Move or turn several bus entries in one revision-checked undo step. Entry positions are
+    /// validated against the schematic bounds and wire-end attachment policy before publishing.
+    pub(crate) fn set_bus_entries(&mut self, params: &Value) -> Result<(), CommandError> {
+        crate::bulk::apply_edits::<BusEntryEdit>(self, params, MAX_ENTRIES, &[], "rows take id, x_nm, y_nm and direction", |project, edits, _| {
+            let mut next = project.clone();
+            let mut changed = false;
+            for edit in edits {
+                let id = edit.identity().ok_or_else(|| CommandError::InvalidParams(format!("{}: invalid bus-entry ID", edit.id)))?;
+                let index = next
+                    .bus_entries
+                    .iter()
+                    .position(|entry| entry.id == id)
+                    .ok_or_else(|| CommandError::NotFound(format!("{}: unknown bus entry on this sheet", edit.id)))?;
+                let current = next.bus_entries[index].clone();
+                let at = Point { x_nm: edit.x_nm.unwrap_or(current.at.x_nm), y_nm: edit.y_nm.unwrap_or(current.at.y_nm) };
+                let direction = match &edit.direction {
+                    Some(spelling) => Direction::parse(spelling)
+                        .ok_or_else(|| CommandError::InvalidParams("direction must be up_right, down_right, down_left or up_left".into()))?,
+                    None => current.direction,
+                };
+                let entry = BusEntry { id, at, direction };
+                entry.validate().map_err(CommandError::InvalidParams)?;
+                if entry != current {
+                    if entry.wire_end() != current.wire_end() {
+                        next.wire_attachment_policy().check(entry.wire_end())?;
+                    }
+                    Arc::make_mut(&mut next.sheet_mut().bus_entries)[index] = entry;
+                    changed = true;
+                }
+            }
+            if changed {
+                next.validate_buses().map_err(CommandError::InvalidParams)?;
+                Ok(Some(next))
+            } else {
+                Ok(None)
+            }
+        })
     }
 
     /// Read one sheet's buses, entries, bus groups and assignments without creating net

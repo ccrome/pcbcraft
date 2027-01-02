@@ -1,7 +1,8 @@
 //! Authored copper-zone intent on one or more copper layers. Outlines never participate in
 //! conductive geometry; each layer is filled independently from the shared outline and settings.
 use crate::{
-    CommandError, Project, Session,
+    Command, CommandError, Param, ParamKind, Project, Session,
+    bulk::{self, Row},
     nets::{ClassTarget, State},
     schematic::Point,
 };
@@ -16,6 +17,8 @@ pub mod reshape;
 pub const ADD_ZONE: &str = "pcb.add_zone";
 /// Replace the addressed zone properties while retaining its UUID.
 pub const SET_ZONE: &str = "pcb.set_zone";
+/// Replace the properties of several zones in one undo step.
+pub const SET_ZONES: &str = "pcb.set_zones";
 /// Remove a nonempty set of addressed zone outlines atomically.
 pub const DELETE_ZONES: &str = "pcb.delete_zones";
 /// Independent limits bound authored storage, picking and polygon validation.
@@ -36,6 +39,86 @@ pub const MAX_OUTLINE_PULLBACK_NM: i64 = 100_000_000;
 /// Maximum polygon edges (each checked against all non-adjacent following edges) validated per
 /// resumable work unit.
 pub(crate) const ZONE_VALIDATION_EDGES_PER_UNIT: usize = 32;
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const SET_ZONES_COMMAND: Command = Command {
+    id: SET_ZONES,
+    title: "Edit Multiple Zones",
+    summary: "Change the net, copper layers or fill settings of several zones in one undo step. Each row addresses one zone; omitted members keep its current value. The whole batch is validated first. Undoable.",
+    params: &[
+        crate::BOARD,
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per zone UUID: optional target, layers and complete options. Omitted members keep their current values",
+            kind: ParamKind::ZoneEdits,
+        },
+        crate::EXPECTED_REVISION,
+    ],
+};
+
+/// One zone's requested changes. Omitted members keep its current state.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneEdit {
+    zone: String,
+    target: Option<Value>,
+    layers: Option<Vec<Uuid>>,
+    options: Option<Options>,
+}
+
+impl Row for ZoneEdit {
+    type Id = Uuid;
+
+    fn identity(&self) -> Option<Self::Id> {
+        Uuid::parse_str(&self.zone).ok()
+    }
+
+    fn label(&self) -> &str {
+        &self.zone
+    }
+}
+
+/// Publish the zone-edit row shape for the command catalog and generated contracts.
+pub(crate) fn edits_schema() -> Value {
+    bulk::edits_schema(
+        MAX_ZONES,
+        ("zone", ParamKind::DrawingId.schema()),
+        &[
+            ("target", ParamKind::ClassTarget.schema()),
+            ("layers", json!({"type":"array","minItems":1,"maxItems":MAX_LAYERS,"uniqueItems":true,"items":ParamKind::DrawingId.schema()})),
+            ("options", ParamKind::ZoneOptions.schema()),
+        ],
+    )
+}
+
+/// Parse and validate a bounded zone row list.
+fn parse_zone_edits(value: &Value) -> Result<Vec<ZoneEdit>, &'static str> {
+    let edits = bulk::parse_edits::<ZoneEdit>(value, MAX_ZONES, &[], "rows take zone, target, layers and options")?;
+    for edit in &edits {
+        if edit.identity().is_none() {
+            return Err("rows name a zone by UUID");
+        }
+        if let Some(target) = &edit.target {
+            ClassTarget::parse(target).map_err(|_| "target must be a scoped persistent net or current derived anchor")?;
+        }
+        if let Some(layers) = &edit.layers {
+            let distinct: BTreeSet<_> = layers.iter().copied().collect();
+            if layers.is_empty() || layers.len() > MAX_LAYERS || distinct.len() != layers.len() {
+                return Err("layers must list 1 to 32 distinct copper layer UUIDs");
+            }
+        }
+        if let Some(options) = &edit.options {
+            options.validate().map_err(|_| "zone option values are out of range")?;
+        }
+    }
+    Ok(edits)
+}
+
+/// Check zone rows for catalog validation.
+pub(crate) fn validate_edits(value: &Value) -> Result<(), &'static str> {
+    parse_zone_edits(value).map(|_| ())
+}
 
 #[cfg(test)]
 thread_local! {
@@ -1123,6 +1206,54 @@ impl Session {
             return Ok(created);
         }
         Ok(None)
+    }
+
+    /// Change the net, layers or complete fill settings of several zones in one revision-checked
+    /// undo step. All rows are applied to a candidate and validated together; an unchanged batch
+    /// records nothing.
+    pub(crate) fn set_zones(&mut self, params: &Value) -> Result<(), CommandError> {
+        crate::bulk::apply_edits::<ZoneEdit>(self, params, MAX_ZONES, &[], "rows take zone, target, layers and options", |project, edits, _| {
+            project.resolve_board(params["board"].as_str())?;
+            let mut next = project.clone();
+            let mut changed = false;
+            for edit in edits {
+                let id = edit.identity().ok_or_else(|| CommandError::InvalidParams(format!("{}: invalid zone UUID", edit.zone)))?;
+                let index = next
+                    .board
+                    .zones
+                    .iter()
+                    .position(|zone| zone.id == id)
+                    .ok_or_else(|| CommandError::NotFound(format!("{}: unknown zone", edit.zone)))?;
+                let current = next.board.zones[index].clone();
+                let mut zone = current.clone();
+                if let Some(target) = &edit.target {
+                    let (candidate, net) = next.with_promoted_net(&ClassTarget::parse(target)?)?;
+                    next = candidate;
+                    zone.net = net;
+                }
+                if let Some(layers) = &edit.layers {
+                    zone.layers = layers.clone();
+                }
+                if let Some(options) = &edit.options {
+                    require_hatch_width(&next, params["board"].as_str(), options.hatch)?;
+                    zone.options = options.clone();
+                }
+                if zone != current {
+                    let zones = &mut Arc::make_mut(&mut next.board).zones;
+                    let slot = zones
+                        .iter_mut()
+                        .find(|candidate| candidate.id == id)
+                        .ok_or_else(|| CommandError::NotFound(format!("{}: unknown zone", edit.zone)))?;
+                    *slot = zone;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return Ok(None);
+            }
+            validate(&next).map_err(CommandError::InvalidParams)?;
+            Ok(Some(next))
+        })
     }
 }
 

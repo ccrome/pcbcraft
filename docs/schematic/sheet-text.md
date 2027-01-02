@@ -48,6 +48,11 @@ position; the Text field there is multi-line too. **Apply changes** commits them
 opens the same fields in a form. A refused edit keeps its reason beside the
 fields and changes nothing.
 
+Selecting two or more notes shows one shared Properties form: common text,
+height, rotation, alignment and X/Y display normally, differing values display
+**Mixed**, and editing a mixed field applies it to every selected note in one
+undo step (`schematic.set_texts`). Untouched mixed fields keep each note's value.
+
 On a hovered or selected note, **E** opens its properties, **M** picks it up
 with its anchor on the pointer, **R** rotates it, **X** and **Y** mirror it about
 its anchor (the lettering moves to the anchor's other side) and **Delete**
@@ -78,6 +83,7 @@ The editor and MCP clients use the same revision-checked commands:
 | --- | --- |
 | `schematic.place_text` | `text` (lines separated by `\n`), `x_nm`, `y_nm`, optional `rotation`, `height_nm` and `align` (`start`, `middle` or `end`) |
 | `schematic.set_text` | `id` (`text-<n>`), `text`, `x_nm`, `y_nm`, optional `rotation`, `height_nm` and `align`; omitted options keep their values |
+| `schematic.set_texts` | `edits`: one row per `id` with optional `text`, `x_nm`, `y_nm`, `rotation`, `height_nm` and `align`; omitted members keep their values and the whole batch is one undo step |
 | `schematic.delete_text` | `id` |
 
 Like other sheet edits, each takes `expected_revision` and an optional `sheet`.

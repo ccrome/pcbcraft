@@ -968,3 +968,69 @@ fn a_sheet_pin_outside_the_bus_is_not_a_member() {
     let names: Vec<_> = reply["entries"].as_array().unwrap().iter().map(|entry| (entry["status"].clone(), entry["names"].clone())).collect();
     assert_eq!(names, [(json!("not_member"), json!(["X0"])), (json!("not_member"), json!(["X1"]))], "{reply}");
 }
+
+/// Several buses change their points in one undo step; an omitted row keeps its geometry and a
+/// refused row leaves the snapshot and history untouched.
+#[test]
+fn set_buses_is_atomic_and_preserves_omitted_points() {
+    let mut s = session();
+    apply(&mut s, DRAW, json!({"points":[point(0, 0), point(0, 4 * G)]}));
+    apply(&mut s, DRAW, json!({"points":[point(4 * G, 0), point(4 * G, 4 * G)]}));
+    let ids: Vec<String> = s.project().unwrap().buses().iter().map(Bus::object_id).collect();
+    let before = s.snapshot().unwrap();
+    let revision = s.revision();
+    apply(&mut s, SET_BUSES, json!({"edits":[{"id":ids[0],"points":[point(8 * G, 0), point(8 * G, 4 * G)]},{"id":ids[1]}]}));
+    assert_eq!(s.revision(), revision + 1);
+    assert_eq!(s.project().unwrap().buses()[0].points, [Point { x_nm: 8 * G, y_nm: 0 }, Point { x_nm: 8 * G, y_nm: 4 * G }]);
+    assert_eq!(s.project().unwrap().buses()[1].points, [Point { x_nm: 4 * G, y_nm: 0 }, Point { x_nm: 4 * G, y_nm: 4 * G }]);
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+
+    let revision = s.revision();
+    for invalid in [
+        json!({"edits":[{"id":ids[0],"points":[point(0, 0), point(4 * G, 0)]},{"id":ids[0],"points":[point(0, 0), point(4 * G, 0)]}]}),
+        json!({"edits":[{"id":ids[0],"points":[point(0, 0), point(4 * G, 0)]},{"id":"bus-99999","points":[point(0, 0), point(4 * G, 0)]}]}),
+        json!({"edits":[{"id":ids[0],"points":[point(0, 0), point(4 * G, 4 * G)]}]}),
+        json!({"edits":[{"id":ids[0],"points":[point(0, 0)]}]}),
+    ] {
+        assert!(s.apply(SET_BUSES, &invalid).is_err(), "{invalid}");
+        assert_eq!(s.revision(), revision);
+        assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+    }
+    apply(&mut s, SET_BUSES, json!({"edits":[{"id":ids[0],"points":[point(0, 0), point(0, 4 * G)]}]}));
+    assert_eq!(s.revision(), revision, "an unchanged bus edit records nothing");
+}
+
+/// Several bus entries move and turn in one undo step; omitted coordinates keep their values,
+/// and duplicate, unknown or out-of-bounds rows refuse the whole batch.
+#[test]
+fn set_bus_entries_is_atomic_and_keeps_omitted_coordinates() {
+    let mut s = session();
+    apply(&mut s, PLACE_ENTRY, json!({"x_nm":0,"y_nm":0,"direction":"up_right"}));
+    apply(&mut s, PLACE_ENTRY, json!({"x_nm":4 * G,"y_nm":2 * G,"direction":"down_left"}));
+    let ids: Vec<String> = s.project().unwrap().bus_entries().iter().map(BusEntry::object_id).collect();
+    let before = s.snapshot().unwrap();
+    let revision = s.revision();
+    apply(&mut s, SET_BUS_ENTRIES, json!({"edits":[{"id":ids[0],"x_nm":2 * G,"direction":"up_left"},{"id":ids[1],"direction":"up_left"}]}));
+    assert_eq!(s.revision(), revision + 1);
+    let entries = s.project().unwrap().bus_entries();
+    assert_eq!(entries[0].at, Point { x_nm: 2 * G, y_nm: 0 });
+    assert_eq!(entries[1].at, Point { x_nm: 4 * G, y_nm: 2 * G });
+    assert!(entries.iter().all(|entry| entry.direction == Direction::UpLeft));
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+
+    let revision = s.revision();
+    for invalid in [
+        json!({"edits":[{"id":ids[0],"x_nm":0},{"id":ids[0],"x_nm":0}]}),
+        json!({"edits":[{"id":ids[0],"x_nm":0},{"id":"bus-entry-99999","x_nm":0}]}),
+        json!({"edits":[{"id":ids[0],"direction":"sideways"}]}),
+        json!({"edits":[{"id":ids[0],"x_nm":schematic::MAX_CENTER_NM + 1}]}),
+    ] {
+        assert!(s.apply(SET_BUS_ENTRIES, &invalid).is_err(), "{invalid}");
+        assert_eq!(s.revision(), revision);
+        assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+    }
+    apply(&mut s, SET_BUS_ENTRIES, json!({"edits":[{"id":ids[0],"x_nm":0,"direction":"up_right"}]}));
+    assert_eq!(s.revision(), revision, "an unchanged bus-entry edit records nothing");
+}

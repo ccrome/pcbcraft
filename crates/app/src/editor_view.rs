@@ -1000,6 +1000,12 @@ pub(super) struct BoardState {
     pub(super) live_ratsnest_cache: LiveRatsnestCache,
     pub(super) drawing: crate::board_drawing::State,
     pub(super) zones: crate::board_drawing::State,
+    /// Unapplied shared Properties draft for two or more selected board drawings.
+    pub(super) multi_drawings: Option<crate::board_panels::multi_drawings::Edit>,
+    /// Unapplied shared Properties draft for two or more selected board zones.
+    pub(super) multi_zones: Option<crate::board_panels::multi_zones::Edit>,
+    /// Unapplied shared Properties draft for two or more inspected pads.
+    pub(super) multi_pads: Option<crate::board_panels::multi_pads::Edit>,
     pub(super) tracks: crate::board_tracks::State,
     /// A focused Properties field whose changed text expires if the panel is hidden.
     pub(super) editing_property: bool,

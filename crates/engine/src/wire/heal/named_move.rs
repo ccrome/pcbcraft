@@ -571,6 +571,33 @@ impl Project {
         if edit.touched.is_empty() { Ok(edit.project) } else { edit.finish(false) }
     }
 
+    /// Apply several current-sheet poses in one rigid batch with the same contact retention and
+    /// landing checks as [`Self::retained_symbol_pose`]. The moving symbols share one captured
+    /// contact set, so an earlier pose cannot move a pin into a later terminal's old contact
+    /// point. Any invalid pose or refused contact rejects the entire batch.
+    pub(crate) fn retained_symbol_poses_checked(
+        &self,
+        poses: &[(usize, Point, u8, bool)],
+        revision: u64,
+        healing: crate::wire::Healing,
+    ) -> Result<Self, CommandError> {
+        if poses.is_empty() {
+            return Ok(self.clone());
+        }
+        let posed: BTreeSet<u64> = poses.iter().filter_map(|&(index, ..)| self.symbols().get(index).map(|symbol| symbol.ordinal)).collect();
+        let next = self
+            .retained_symbol_poses(poses, revision, &BTreeSet::new())?
+            .kept_anchor_routes(self)?
+            .kept_label_contacts(self, revision, healing.auto_heal)?
+            .linked_where_moved(self, &posed, revision, healing.landing)?;
+        let unchanged = BTreeSet::new();
+        let indices: Vec<usize> = poses.iter().map(|&(index, ..)| index).collect();
+        next.check_label_contacts(self, &indices, &unchanged, healing.landing)?;
+        next.check_followed_wires(self, &unchanged, healing.landing)?;
+        next.check_followed_crossings(self, &unchanged)?;
+        Ok(next)
+    }
+
     /// Move an existing named marker with its touching wires, independent of placement order.
     /// Free-end/branch contacts become explicit marker endpoints; interior routes split at
     /// the old anchor. Part instance pins and other named anchors stay fixed and gain a connecting

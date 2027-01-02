@@ -1,4 +1,5 @@
 //! Named electrical anchors and shared revision-checked editing commands.
+use crate::bulk::Row;
 use crate::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const ADD: &str = "schematic.place_net_label";
 /// Change a named anchor's properties, orientation or position.
 pub const SET: &str = "schematic.set_net_label";
+/// Change name, scope, shape, orientation or position of several named anchors in one undo step.
+pub const SET_NET_LABELS: &str = "schematic.set_net_labels";
 /// Remove a named anchor and wires directly attached to its identity.
 pub const DELETE: &str = "schematic.delete_net_label";
 /// Per-sheet limit independent of component and wire counts.
@@ -15,6 +18,107 @@ pub const MAX_LABELS: usize = 256;
 const SHAPE_NEEDS_GLOBAL: &str = "only a global label has a shape";
 /// Refusal returned whenever a command or document tries to end a wire on a bus label.
 pub(crate) const BUS_WIRE_ENDPOINT_REFUSAL: &str = "a bus label cannot end a wire; connect its members through ordinary labels";
+
+/// Discoverable through the ordinary engine catalog by GUI and MCP clients.
+pub(crate) const COMMAND: Command = Command {
+    id: SET_NET_LABELS,
+    title: "Edit Multiple Net Labels",
+    summary: "Edit name, scope, shape, orientation and position on several net labels in one undo step. Each row addresses one label; omitted members keep their current values. With keep_connected, moving contact labels carries touching wires. The whole edit is validated first; one refused row changes nothing. Undoable.",
+    params: &[
+        Param {
+            required: true,
+            name: "edits",
+            summary: "One row per net-label ID: optional name, style, shape, rotation, x_nm and y_nm. Omitted members keep their current values",
+            kind: ParamKind::NetLabelEdits,
+        },
+        Param {
+            required: false,
+            name: "keep_connected",
+            summary: "Carry touching wires when moving contact labels, independent of placement order; default false",
+            kind: ParamKind::KeepConnected,
+        },
+        crate::AUTO_HEAL,
+        crate::EXPECTED_REVISION,
+    ],
+};
+
+/// One net label's requested changes. Omitted members keep their current state.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabelEdit {
+    id: String,
+    name: Option<String>,
+    style: Option<Style>,
+    #[serde(default, deserialize_with = "some_value")]
+    shape: Option<Value>,
+    rotation: Option<u16>,
+    x_nm: Option<i64>,
+    y_nm: Option<i64>,
+}
+
+/// Distinguish an omitted `shape` from an explicit `null` that clears a global label's shape.
+fn some_value<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+/// Publish the row shape for the command catalog and generated contracts.
+pub(crate) fn edits_schema() -> Value {
+    bulk::edits_schema(
+        MAX_LABELS,
+        ("id", ParamKind::NetLabelId.schema()),
+        &[
+            ("name", json!({"type": "string"})),
+            ("style", ParamKind::NetLabelStyle.schema()),
+            ("shape", ParamKind::LabelShape.schema()),
+            ("rotation", ParamKind::Rotation.schema()),
+            ("x_nm", ParamKind::Coordinate.schema()),
+            ("y_nm", ParamKind::Coordinate.schema()),
+        ],
+    )
+}
+
+impl bulk::Row for LabelEdit {
+    type Id = u64;
+
+    fn identity(&self) -> Option<Self::Id> {
+        schematic::wiring::parse_id(&self.id, "net-label-")
+    }
+
+    fn label(&self) -> &str {
+        &self.id
+    }
+}
+
+/// Parse the bounded row list. Explicit nulls are refused except for `shape`, which clears a
+/// global label's shape, and IDs must use the canonical `net-label-N` form.
+fn parse_edits(value: &Value) -> Result<Vec<LabelEdit>, &'static str> {
+    let edits = bulk::parse_edits::<LabelEdit>(value, MAX_LABELS, &["shape"], "rows take id, name, style, shape, rotation, x_nm and y_nm")?;
+    for edit in &edits {
+        if schematic::wiring::parse_id(&edit.id, "net-label-").is_none() {
+            return Err("rows name a net label as net-label-N");
+        }
+        if edit.rotation.is_some_and(|degrees| !matches!(degrees, 0 | 90 | 180 | 270)) {
+            return Err("rotation must be 0, 90, 180 or 270 degrees");
+        }
+        if edit.x_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+            || edit.y_nm.is_some_and(|nm| nm.unsigned_abs() > schematic::MAX_CENTER_NM as u64)
+        {
+            return Err("coordinates must be within the schematic bounds");
+        }
+        if let Some(shape) = &edit.shape
+            && !shape.is_null()
+            && shape.as_str().and_then(parse_shape).is_none()
+        {
+            return Err("shape must be input, output, bidirectional, tri_state, passive or null");
+        }
+    }
+    Ok(edits)
+}
+
+/// Check the row list for catalog validation.
+pub(crate) fn validate_edits(value: &Value) -> Result<(), &'static str> {
+    parse_edits(value).map(|_| ())
+}
 
 pub mod bus;
 pub mod name_loss;
@@ -462,6 +566,86 @@ fn port_contact(marker: WireEndpoint, other: WireEndpoint) -> bool {
 }
 
 impl Session {
+    /// Apply every row to a candidate, validate the complete result, then publish it as one undo
+    /// step. A refused row refuses all rows; an unchanged request publishes nothing. Moving
+    /// contact labels with `keep_connected` carries their touching wires one label at a time in
+    /// label-ID order; any refused contact rejects the whole batch.
+    pub(crate) fn set_net_labels(&mut self, params: &Value) -> Result<(), CommandError> {
+        bulk::apply_edits::<LabelEdit>(
+            self,
+            params,
+            MAX_LABELS,
+            &["shape"],
+            "rows take id, name, style, shape, rotation, x_nm and y_nm",
+            |project, edits, revision| {
+                let mut project = project.clone();
+                let mut finals: Vec<(u64, usize, Label, Label)> = Vec::with_capacity(edits.len());
+                for edit in edits {
+                    let id = edit.identity().ok_or_else(|| CommandError::InvalidParams(format!("{}: invalid net-label ID", edit.id)))?;
+                    let index = project
+                        .net_labels
+                        .iter()
+                        .position(|label| label.id == id)
+                        .ok_or_else(|| CommandError::NotFound(format!("{}: unknown net label on this sheet", edit.id)))?;
+                    let current = project.net_labels[index].clone();
+                    let style = edit.style.unwrap_or(current.style);
+                    let mut shape_params = serde_json::Map::new();
+                    if let Some(shape) = &edit.shape {
+                        shape_params.insert("shape".into(), shape.clone());
+                    }
+                    let shape = requested_shape(&Value::Object(shape_params), style, current.shape)?;
+                    let label = Label {
+                        id: current.id,
+                        name: edit.name.clone().unwrap_or_else(|| current.name.clone()),
+                        style,
+                        shape,
+                        at: Point { x_nm: edit.x_nm.unwrap_or(current.at.x_nm), y_nm: edit.y_nm.unwrap_or(current.at.y_nm) },
+                        rotation: edit.rotation.unwrap_or(current.rotation),
+                        text: current.text.clone(),
+                    };
+                    finals.push((id, index, current, label));
+                }
+                for (_, _, current, label) in &finals {
+                    if current.style.contact() && label.style == Style::Bus {
+                        let endpoint = WireEndpoint::NetLabel(current.id);
+                        if project.wires().iter().any(|wire| wire.endpoints().contains(&endpoint)) {
+                            return Err(CommandError::InvalidParams(BUS_WIRE_ENDPOINT_REFUSAL.into()));
+                        }
+                        if project.named_contact_endpoints().any(|(other, at)| other != endpoint && at == current.at)
+                            || project.wires().iter().any(|wire| wire::path_contains_point(&project.wire_path(wire), current.at))
+                        {
+                            return Err(CommandError::InvalidParams(
+                                "a label touching a pin, wire, or another contact cannot become a bus label".into(),
+                            ));
+                        }
+                    }
+                }
+                let changed = finals.iter().any(|(_, _, current, label)| current != label);
+                if !changed {
+                    return Ok(None);
+                }
+                let keep_connected = params["keep_connected"].as_bool().unwrap_or(false);
+                let auto_heal = wire::auto_heal(params);
+                let mut order: Vec<usize> = (0..finals.len()).collect();
+                order.sort_by_key(|&index| finals[index].0);
+                for index in order {
+                    let (id, _, current, label) = &finals[index];
+                    if current.style.contact() && label.style.contact() && keep_connected && current.at != label.at {
+                        project = project.dragged_net_label(*id, label.at, label.rotation, revision, auto_heal)?;
+                    }
+                }
+                for (_, index, _, label) in &finals {
+                    if project.net_labels[*index] != *label {
+                        Arc::make_mut(&mut project.sheet_mut().net_labels)[*index] = label.clone();
+                    }
+                }
+                project.validate_net_labels().map_err(CommandError::InvalidParams)?;
+                project.sheet_mut().connectivity = Arc::default();
+                Ok(Some(project))
+            },
+        )
+    }
+
     /// Validate an isolated candidate before publishing one undoable edit. Unknown/foreign
     /// IDs and stale revisions leave state intact; unchanged properties do not advance history.
     /// A marker touching a pin, wire, or another contact cannot become a bus, even if it moves.

@@ -1,5 +1,6 @@
 use super::{LineStyle, Shape, SheetGraphic};
 use crate::schematic::{GRID_NM as G, Point};
+use crate::sheet_graphics::SET_GRAPHICS;
 use crate::*;
 
 /// Exercise catalog validation and revision checks for every authored test operation.
@@ -685,4 +686,45 @@ fn diagnostic_encoding_refuses_drawings() {
     draw(&mut s, sheet, json!({"kind":"line","points":[at(0, 0), at(4, 0)]}));
     let error = crate::persistence::encode(crate::persistence::diagnostic_snapshot(s.snapshot().unwrap())).unwrap_err();
     assert!(error.contains("sheet drawings"), "{error}");
+}
+
+/// Several drawings change style, width and shape together in one undo step; a refused shape
+/// rejects the whole edit and an unchanged request records nothing.
+#[test]
+fn set_graphics_is_atomic_and_changes_shape_and_style_together() {
+    let mut s = session();
+    let sheet = s.project().unwrap().sheet_target();
+    let first = draw(&mut s, sheet, json!({"kind":"line","points":[at(0, 0), at(4, 0)]}));
+    let second = draw(&mut s, sheet, json!({"kind":"line","points":[at(0, 4), at(4, 4)]}));
+    let before = s.snapshot().unwrap();
+    let revision = s.revision();
+    apply(
+        &mut s,
+        SET_GRAPHICS,
+        json!({"sheet":sheet.id(),"edits":[
+            {"id":first,"stroke_width_nm":250_000,"style":"dashed","shape":{"kind":"line","points":[at(2, 1), at(6, 1)]}},
+            {"id":second,"stroke_width_nm":250_000,"style":"dashed"}
+        ]}),
+    );
+    assert_eq!(s.revision(), revision + 1);
+    let records = graphics(&s, sheet);
+    assert_eq!(records[0]["stroke_width_nm"], 250_000);
+    assert_eq!(records[0]["style"], "dashed");
+    assert_eq!(records[0]["shape"]["points"], json!([at(2, 1), at(6, 1)]));
+    assert_eq!(records[1]["shape"]["points"], json!([at(0, 4), at(4, 4)]), "an omitted shape keeps its value");
+    s.apply("edit.undo", &Value::Null).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+
+    let revision = s.revision();
+    for invalid in [
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"style":"dotted"},{"id":first,"style":"dotted"}]}),
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"style":"dotted"},{"id":second,"shape":{"kind":"rectangle","start":at(2, 2),"end":at(2, 2)}}]}),
+        json!({"sheet":sheet.id(),"edits":[{"id":first,"style":"dotted"},{"id":second,"stroke_width_nm":1}]}),
+    ] {
+        assert!(s.apply(SET_GRAPHICS, &invalid).is_err(), "{invalid}");
+        assert_eq!(s.revision(), revision);
+        assert!(Arc::ptr_eq(&before, &s.snapshot().unwrap()));
+    }
+    apply(&mut s, SET_GRAPHICS, json!({"sheet":sheet.id(),"edits":[{"id":first,"style":"solid"}]}));
+    assert_eq!(s.revision(), revision, "an unchanged edit records nothing");
 }

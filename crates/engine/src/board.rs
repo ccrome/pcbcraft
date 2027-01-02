@@ -48,6 +48,7 @@ mod library_migration;
 pub(crate) mod local_nets;
 #[cfg(test)]
 mod lock_storage_tests;
+pub(crate) mod multi_footprints;
 pub(crate) mod net_successors;
 pub mod radius_route;
 pub mod user_artwork;

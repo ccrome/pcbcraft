@@ -28,11 +28,14 @@ icons, artwork, library assets or example project files informed the implementat
 | [Altium: Creating a Schematic Symbol](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) | Graphics and electrically active pin ends are separate; symbol-level and primitive-level properties are contextual. | Keep the selected primitive's inspector separate from definition metadata. Show connection points clearly while editing. |
 | [Altium: Creating a PCB Footprint](https://www.altium.com/documentation/altium-designer/components-libraries/creating-pcb-footprint) | Origin/grid setup, numbered pads, overlays and mechanical graphics support footprint construction; dimensions should be checked against component specifications. | Make the placement origin visible, support exact unit-aware dimensions and separate copper, silkscreen, fabrication and courtyard purposes. Mask/paste behavior and 3D need explicit subsequent contracts. |
 | [Altium: Elements of the Environment](https://www.altium.com/documentation/altium-designer/design-environment-elements) | Properties changes context with the active document/selection and can use collapsible regions; document editors and host panels have separate roles. | Retain PCBcraft's ribbon, Browser, floating cards, themes and view ownership. Use contextual sections rather than copying Altium's visual chrome. |
+| [Altium: Capturing the Schematic](https://www.altium.com/documentation/altium-designer/tutorial/capturing-schematic) | The Properties panel edits multiple selected objects together: shared values show normally, differing values show `*`, and an entered value or chosen option applies to all selected objects. | Keep the shared inspector and one command path, but display **Mixed** in PCBcraft's own presentation. Mixed text fields and pulldowns can be overwritten for every selected object, mixed checkboxes are indeterminate, and unique references stay read-only while they differ. |
 
 The manuals were consulted on November 7, 2026; the Altium symbol and footprint
 pages identify October 15 and October 14, 2026 updates respectively. These links
 are behavioral references, not permission to inspect implementation pages or to
 reuse separately licensed content.
+The Altium multiple-object behavior was also checked against the Capturing the
+Schematic page on January 1, 2027.
 
 ## Properties behavior
 
@@ -43,6 +46,54 @@ highlights do not grant edit authority. Reference, value and orientation are
 applied atomically; typing in a draft does not change the project. Expanding the
 form does not create another draft or undo history. Invalid input stays editable,
 Cancel leaves the document unchanged and stale view/project revisions are refused.
+
+Selecting two or more placed symbols shows one multi-symbol form. Fields shared by
+every selected object show their common value; differing values show **Mixed**.
+Focusing a mixed text field selects **Mixed**, so typing replaces it and the new
+value applies to every selected object. Mixed pulldowns show **Mixed** in their
+trigger and open with no option marked; choosing one applies it to all. Mixed
+checkboxes use the indeterminate state and activate to checked. Untouched mixed
+fields keep each object's own value, and **Reset changes** restores the captured
+values. **Apply changes** commits value, designator lock, rotation, X/Y, population
+and exclusion attributes and standard/custom component fields in one undo step
+(`schematic.set_symbols_fields`). A mixed Reference stays read-only because
+references must remain unique; edit components individually or use annotation.
+Custom field text appearance remains a single-symbol setting.
+
+Selecting two or more text notes, standalone sheet drawings or contact net labels
+uses the same form: shared values display normally, differing values display
+**Mixed**, and fields left mixed keep each object's own value. Text notes edit
+text, height, rotation, alignment and X/Y; drawings edit width, style and, when
+all selected drawings share one shape kind and point count, each point coordinate;
+net labels edit name, scope, rotation and X/Y while their shared net appearance
+and class controls stay below the form. Buses edit point coordinates when their
+point counts match; bus entries edit X, Y and direction; sheet symbols edit X,
+Y, width and height; and hierarchical labels edit direction, orientation and X/Y
+while unique names stay read-only when mixed. Each edit commits through the
+matching bulk command (`schematic.set_texts`, `schematic.set_graphics`,
+`schematic.set_net_labels`, `schematic.set_buses`, `schematic.set_bus_entries`,
+`schematic.set_sheet_symbols` or `schematic.set_hierarchical_labels`) in one undo
+step.
+
+Selecting two or more board footprints shows the same form for component value,
+X, Y, rotation and side, followed by the shared reference text settings. Each
+committed field applies to every selected footprint through `pcb.set_footprints`
+in one undo step; mixed text fields replace **Mixed** on focus, and the side
+pulldown opens unmarked while mixed. Board-only placements show value read-only,
+and each footprint keeps its own footprint definition. Moved pads carry attached
+tracks unless the request sets `drag_tracks: false`.
+
+Selecting two or more board drawings shows their shared or **Mixed** layer,
+chain, vertex count and line width; overwriting a mixed width commits through
+`pcb.set_drawings` in one undo step, while hairline and QR-code drawings keep
+their width read-only. Selecting two or more copper zones shows their shared or
+**Mixed** net and fill settings through `pcb.set_zones`, with each zone's copper
+layers shown read-only. Selecting two or more inspected pads shows their shared
+or **Mixed** shape, width, height, angle, corner radius, drill diameter and
+copper binding; overwriting common geometry commits through `pcb.set_pads` in
+one undo step, while custom shapes and unmatched drills stay read-only.
+**Apply changes** commits every changed field together for the selected board
+objects.
 
 A schematic wire selection offers **Net rules…** and inline **Net appearance** fields.
 Appearance follows the whole logical net across supported sheets: wires joined

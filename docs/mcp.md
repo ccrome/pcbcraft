@@ -386,6 +386,33 @@ lock for the entire part instance; omitting it retains the current lock.
 edit or adding an undo step. See [designator locks and previews](quickstart.md#designator-locks)
 for the response, revision requirements, and limits.
 
+`schematic.set_symbols_fields` edits several placed symbols in one revision-checked
+undo step. Its `edits` list has one row per `symbol`, each with optional `reference`,
+`value`, `designator_locked`, `metadata`, `field_layout`, `rotation`, `x_nm` and
+`y_nm`; omitted members keep each symbol's current state, and references must stay
+unique in the final project. Batch position and orientation changes retain
+attached-wire contacts and honor `auto_heal`, `connect_pins` and `join_nets` like
+the single-symbol command. The complete request is validated first, so one refused
+row changes nothing. The multi-symbol Properties form uses this command.
+
+`schematic.set_texts`, `schematic.set_graphics`, `schematic.set_net_labels`,
+`schematic.set_buses`, `schematic.set_bus_entries`,
+`schematic.set_sheet_symbols` and `schematic.set_hierarchical_labels` apply the
+same atomic row pattern to text notes, standalone sheet drawings, net labels,
+buses, bus entries, sheet symbols and hierarchical labels. Each `edits` row names
+one `id` and includes only the members to change; omitted members keep the
+object's current value, the complete list is validated before anything changes,
+and one changed batch records one undo step.
+`schematic.set_texts` accepts `text`, `x_nm`, `y_nm`, `rotation`, `height_nm` and
+`align`; `schematic.set_graphics` accepts `shape`, `stroke_width_nm` and `style`;
+and `schematic.set_net_labels` accepts `name`, `style`, `shape`, `rotation`, `x_nm`
+and `y_nm`, with `keep_connected` and `auto_heal` for moving contact labels and
+their wires. `shape: null` clears a global label's shape. Bus rows replace
+`points`; bus-entry rows take `x_nm`, `y_nm` and `direction`; sheet-symbol rows
+take `x_nm`, `y_nm`, `width_nm` and `height_nm`; and hierarchical-label rows take
+`name`, `direction`, `orientation`, `x_nm` and `y_nm` while keeping names unique.
+The multi-object Properties forms use these commands.
+
 `schematic.place_net_label` and
 `schematic.set_net_label` accept optional `text` with the same appearance schema;
 omission preserves a marker's existing appearance. They also accept an optional
@@ -600,6 +627,9 @@ A pane lists every document it keeps, such as each schematic sheet it has shown;
 | `pcb.place_near_pad` | Move a footprint next to a pad of another footprint: its courtyard sits `gap_nm` beyond the anchor footprint's courtyard `left`, `right`, `above` or `below`, or the nearest free side with `auto`, with its pad in the anchor pad's net membership (or its origin when no pad shares it) level with the anchor pad. Refused with each direction's reason when the spot overlaps another same-side courtyard, a footprint rule area or the board edge. One undo step; the result adds `placement` and, like other moves, `dragged_tracks` and `courtyard_overlaps`. See [placing next to a pad](automation/board-commands.md#placing-a-footprint-next-to-a-pad) |
 | `pcb.set_pad_properties` | Replace one placed pad's properties with a complete pad, or reset them with null. A refusal names the missing properties or the broken rule. See [Placed pad properties](automation/board-commands.md#placed-pad-properties) |
 | `pcb.set_footprint_transform` | Set a footprint center, whole-degree orientation and optional `side` (`front` or `back`) through the same atomic command used by the PCB canvas; inspection reports each footprint's `side`. Track ends follow the pads that move on their layer, and the result lists those tracks in `dragged_tracks` and courtyard overlaps with neighbours in `courtyard_overlaps`, also with `inspect: false` ([footprint moves](automation/board-commands.md#footprint-moves-and-dragged-tracks)). `dry_run: true` returns those reports without changing anything. A live reply over the 16 MiB limit is refused with `cap_exceeded` before the move; retry with `inspect: false`. Edits that join two nets are refused |
+| `pcb.set_footprints` | Edit several footprints in one undo step. `edits` names one `footprint` per row with optional `reference`, `value`, `x_nm`, `y_nm`, `rotation` and `side`; omitted members keep each footprint's current value and references remain unique. Moved pads carry attached tracks unless `drag_tracks` is false, and the reply includes `dragged_tracks` and `courtyard_overlaps` as for `pcb.set_footprint_transform`. Backs the multi-footprint Properties form |
+| `pcb.set_zones` | Edit several copper zones in one undo step. Each `edits` row names one `zone` UUID with optional `target`, `layers` and complete `options`; omitted members keep each zone's current values and the whole batch is validated before publication. Backs the multi-zone Properties form |
+| `pcb.set_pads` | Edit several placed pads in one undo step. Each `edits` row names one `footprint`, `pad`, and complete `properties` (or `null` to reset to the footprint definition); the whole batch is validated and checked for copper contacts before publication. Backs the multi-pad Properties form |
 | `pcb.set_footprint_reference_offset` | Move the reference of a placed footprint. `offset` is a local `{x_nm, y_nm}` displacement from the library default. A zero offset restores that default |
 | `pcb.tidy_footprint_references` | Move each addressed footprint's default reference that covers a pad, an open via, another reference or the board edge to the first clear side of the footprint (above, below, left, right as seen on the board), in one undo step. Clear, hidden and, unless `include_moved` is true, already-offset references stay put. See [Tidy reference text](pcb/tidy-reference-text.md) |
 | `pcb.set_footprint_reference_text` | Set sparse placement-local `appearance` fields for printed text, font, paired size/stroke, local rotation, alignment and visibility, with an optional `offset`. Null appearance resets inheritance. The component's reference and schematic use the separate shared reference edit |
@@ -1300,5 +1330,11 @@ drawings. With an open footprint outline segment, all open outline paths must jo
 into closed loops. Gerber plots those loops, but export fails if even an
 unrelated outline path has an unmatched endpoint. If two endpoints of a plotted arc
 are less than 2 µm apart, export fails without returning partial files.
+
+`pcb.set_drawings` changes the physical `stroke_nm` of several board drawings in
+one revision-checked undo step. Each `edits` row names one `drawing` UUID and an
+optional `stroke_nm`; omitted widths keep each drawing's current width, and the
+complete batch is validated before publication. The multi-drawing Properties form
+uses this command; hairline and QR-code drawings keep their width read-only.
 `app.open_fabrication_package` displays exported circular strokes as short
 segments; the Gerber files themselves retain their circular interpolation.

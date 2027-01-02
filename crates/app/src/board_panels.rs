@@ -9,6 +9,10 @@ use pcbcraft_engine::board::{
     correspondence::Source,
     setup::{Layer, LayerPurpose, Stratum},
 };
+pub(crate) mod multi_drawings;
+mod multi_footprints;
+pub(crate) mod multi_pads;
+pub(crate) mod multi_zones;
 pub(crate) mod pour_inspector;
 pub(super) mod properties;
 mod reference_settings;
@@ -117,6 +121,19 @@ impl PcbApp {
         let view_id = self.views.active.id();
         let input = self.views.active.input(&self.session);
         let inspection_labels = crate::inspection_selection::labels(&self.session, &self.views.active.inspection);
+        let inspection_pads: Vec<_> = self
+            .views
+            .active
+            .inspection
+            .iter()
+            .filter_map(|source| match source {
+                Source::Pad(pad) => {
+                    let address = pad.pad.inspect();
+                    Some((pad.board, address["footprint"].as_str()?.to_owned(), address["pad"].as_str()?.to_owned()))
+                }
+                _ => None,
+            })
+            .collect();
         let comments_enabled = self.comments_enabled();
         let mut browser_area = area;
         browser_area.max.y = board::browser_bottom(area);
@@ -399,6 +416,37 @@ impl PcbApp {
                             return;
                         }
                     }
+                    let selected_pads: Vec<(String, String)> = inspection_pads
+                        .iter()
+                        .filter(|(board, ..)| *board == target.target)
+                        .map(|(_, footprint, pad)| (footprint.clone(), pad.clone()))
+                        .collect();
+                    if selected_pads.len() > 1
+                        && selected_pads.len() == inspection_labels.len()
+                        && let Some(source) = input
+                    {
+                        let matches = state.multi_pads.as_ref().is_some_and(|edit| edit.matches(source, &selected_pads));
+                        if !matches {
+                            state.multi_pads = multi_pads::Edit::read(source, unit, target, &selected_pads);
+                        }
+                        let enabled = settings_enabled && !state.editing_footprint() && state.multi_pads.as_ref().is_some_and(|edit| edit.editable());
+                        let max_height = pcbcraft_chrome::properties::form_body_height(area);
+                        if let Some(edit) = state.multi_pads.as_mut() {
+                            edit.set_units(unit);
+                            if edit.show(ui, view_id, enabled, max_height) && enabled {
+                                match edit.params() {
+                                    Ok(params) if !params.is_null() => {
+                                        copper_edit = Some((pcbcraft_engine::board::padstack::SET_PADS, params));
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => edit.refuse(error),
+                                }
+                            }
+                            return;
+                        }
+                    } else {
+                        state.multi_pads = None;
+                    }
                     if let Some(id) = state.drawing.selected.as_deref().and_then(|id| id.parse().ok())
                         && let Some(drawing) = target.drawings_for_ids(&std::collections::BTreeSet::from([id])).pop()
                     {
@@ -475,6 +523,32 @@ impl PcbApp {
                         });
                         return;
                     }
+                    let drawing_selection = state.drawing.selection();
+                    if drawing_selection.len() > 1
+                        && let Some(source) = input
+                    {
+                        let matches = state.multi_drawings.as_ref().is_some_and(|edit| edit.matches(source, &drawing_selection));
+                        if !matches {
+                            state.multi_drawings = multi_drawings::Edit::read(source, unit, target, &drawing_selection);
+                        }
+                        let enabled = settings_enabled && !state.editing_footprint();
+                        let max_height = pcbcraft_chrome::properties::form_body_height(area);
+                        if let Some(edit) = state.multi_drawings.as_mut() {
+                            edit.set_units(unit);
+                            if edit.show(ui, view_id, enabled, max_height) && enabled {
+                                match edit.params() {
+                                    Ok(params) if !params.is_null() => {
+                                        copper_edit = Some((pcbcraft_engine::SET_DRAWINGS, params));
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => edit.refuse(error),
+                                }
+                            }
+                            return;
+                        }
+                    } else {
+                        state.multi_drawings = None;
+                    }
                     if state.zones.selected.is_some() {
                         copper_edit = egui::ScrollArea::vertical()
                             .id_salt(("zone_properties", view_id))
@@ -505,6 +579,32 @@ impl PcbApp {
                             })
                             .inner;
                         return;
+                    }
+                    let zone_selection = state.zones.selection();
+                    if zone_selection.len() > 1
+                        && let Some(source) = input
+                    {
+                        let matches = state.multi_zones.as_ref().is_some_and(|edit| edit.matches(source, &zone_selection));
+                        if !matches {
+                            state.multi_zones = multi_zones::Edit::read(source, unit, target, &zone_selection);
+                        }
+                        let enabled = settings_enabled && !state.editing_footprint();
+                        let max_height = pcbcraft_chrome::properties::form_body_height(area);
+                        if let Some(edit) = state.multi_zones.as_mut() {
+                            edit.set_units(unit);
+                            if edit.show(ui, view_id, enabled, max_height) && enabled {
+                                match edit.params() {
+                                    Ok(params) if !params.is_null() => {
+                                        copper_edit = Some((pcbcraft_engine::board::zones::SET_ZONES, params));
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => edit.refuse(error),
+                                }
+                            }
+                            return;
+                        }
+                    } else {
+                        state.multi_zones = None;
                     }
                     search = crate::precision::search(ui, view_id);
                     let selected: Vec<_> = target.footprints_for_ids(&state.selection).collect();
@@ -607,11 +707,21 @@ impl PcbApp {
                         }
                         items => property(ui, "Selected footprints", &items.len().to_string()),
                     });
+                    if selected.len() > 1 && state.tracks.selected.is_empty() && self.views.active.inspection.is_empty() && input.is_some() {
+                        let enabled = settings_enabled && !state.editing_footprint();
+                        ui.add_enabled_ui(enabled, |ui| {
+                            if let Some(params) = multi_footprints::show(ui, &selected, unit, view_id, revision) {
+                                copper_edit = Some((pcbcraft_engine::SET_FOOTPRINTS, params));
+                            }
+                        });
+                    }
                     if selected.len() > 1 {
                         // Several footprints share one reference text form; each edit is one command.
                         let enabled = settings_enabled && !state.editing_footprint() && input.is_some();
                         ui.add_enabled_ui(enabled, |ui| {
-                            copper_edit = reference_settings::show(ui, &selected, unit, view_id, revision);
+                            if let Some(edit) = reference_settings::show(ui, &selected, unit, view_id, revision) {
+                                copper_edit = Some(edit);
+                            }
                         });
                     }
                     if let [footprint] = selected.as_slice() {

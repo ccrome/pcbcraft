@@ -5536,6 +5536,14 @@ export interface CommandSignatures {
       "width_nm": number;
     };
   }): unknown;
+  "pcb.set_drawings"(options: {
+    "board"?: string;
+    "edits": Array<{
+      "drawing": string;
+      "stroke_nm"?: number;
+    }>;
+    "expected_revision": number;
+  }): unknown;
   "pcb.set_footprint_reference_offset"(options: {
     "board"?: string;
     "expected_revision": number;
@@ -5600,6 +5608,21 @@ export interface CommandSignatures {
     "side"?: ("front" | "back");
     "x_nm": number;
     "y_nm": number;
+  }): unknown;
+  "pcb.set_footprints"(options: {
+    "board"?: string;
+    "drag_tracks"?: boolean;
+    "dry_run"?: boolean;
+    "edits": Array<{
+      "footprint": string;
+      "reference"?: string;
+      "rotation"?: number;
+      "side"?: ("front" | "back");
+      "value"?: string;
+      "x_nm"?: number;
+      "y_nm"?: number;
+    }>;
+    "expected_revision": number;
   }): unknown;
   "pcb.set_outline_dimension"(options: {
     "anchor"?: ("start" | "end");
@@ -5676,6 +5699,15 @@ export interface CommandSignatures {
     "footprint": string;
     "pad": string;
     "properties": (object | null);
+  }): unknown;
+  "pcb.set_pads"(options: {
+    "board"?: string;
+    "edits": Array<{
+      "footprint": string;
+      "pad": string;
+      "properties": (object | null);
+    }>;
+    "expected_revision": number;
   }): unknown;
   "pcb.set_placement_origin"(options: {
     "board": string;
@@ -5915,6 +5947,56 @@ export interface CommandSignatures {
       "scope"?: never;
     });
     "zone": string;
+  }): unknown;
+  "pcb.set_zones"(options: {
+    "board"?: string;
+    "edits": Array<{
+      "layers"?: Array<string>;
+      "options"?: {
+        "clearance_nm"?: number;
+        "connection": ("thermal" | "solid" | "none");
+        "hatch"?: {
+          "angle_mdeg"?: number;
+          "gap_nm": number;
+          "line_width_nm": number;
+        };
+        "min_island_area_nm2": number;
+        "min_unconnected_island_area_nm2"?: number;
+        "min_width_nm"?: (0 | number);
+        "priority": number;
+        "remove_unconnected_islands"?: boolean;
+        "spoke_width_nm": number;
+        "thermal_gap_nm": number;
+      };
+      "target"?: ({
+        "anchor"?: never;
+        "kind": "persistent";
+        "net": string;
+        "project": string;
+        "scope": {
+          "id": string;
+          "kind": ("schematic" | "board");
+        };
+      } | {
+        "anchor": {
+          "kind": ("label" | "port" | "terminal");
+          "object": number;
+          "occurrence": string;
+          "project": string;
+          "scope": {
+            "id": string;
+            "kind": ("board" | "schematic");
+          };
+          "terminal": string;
+        };
+        "kind": "derived";
+        "net"?: never;
+        "project"?: never;
+        "scope"?: never;
+      });
+      "zone": string;
+    }>;
+    "expected_revision": number;
   }): unknown;
   "pcb.solve_routed_net"(options: {
     "board"?: string;
@@ -7731,6 +7813,16 @@ export interface CommandSignatures {
     }>;
     "sheet"?: string;
   }): unknown;
+  "schematic.set_bus_entries"(options: {
+    "edits": Array<{
+      "direction"?: ("up_right" | "down_right" | "down_left" | "up_left");
+      "id": string;
+      "x_nm"?: number;
+      "y_nm"?: number;
+    }>;
+    "expected_revision": number;
+    "sheet"?: string;
+  }): unknown;
   "schematic.set_bus_entry"(options: {
     "direction"?: ("up_right" | "down_right" | "down_left" | "up_left");
     "dry_run"?: boolean;
@@ -7739,6 +7831,17 @@ export interface CommandSignatures {
     "sheet"?: string;
     "x_nm": number;
     "y_nm": number;
+  }): unknown;
+  "schematic.set_buses"(options: {
+    "edits": Array<{
+      "id": string;
+      "points"?: Array<{
+        "x_nm": number;
+        "y_nm": number;
+      }>;
+    }>;
+    "expected_revision": number;
+    "sheet"?: string;
   }): unknown;
   "schematic.set_directives"(options: {
     "directives": Array<{
@@ -7818,6 +7921,48 @@ export interface CommandSignatures {
     "stroke_width_nm"?: number;
     "style"?: ("solid" | "dashed" | "dotted");
   }): unknown;
+  "schematic.set_graphics"(options: {
+    "edits": Array<{
+      "id": string;
+      "shape"?: ({
+        "end"?: never;
+        "kind": "line";
+        "points": Array<{
+          "x_nm": number;
+          "y_nm": number;
+        }>;
+        "start"?: never;
+      } | {
+        "end": {
+          "x_nm": number;
+          "y_nm": number;
+        };
+        "kind": "rectangle";
+        "points"?: never;
+        "start": {
+          "x_nm": number;
+          "y_nm": number;
+        };
+      });
+      "stroke_width_nm"?: number;
+      "style"?: ("solid" | "dashed" | "dotted");
+    }>;
+    "expected_revision": number;
+    "sheet"?: string;
+  }): unknown;
+  "schematic.set_hierarchical_labels"(options: {
+    "auto_heal"?: boolean;
+    "edits": Array<{
+      "direction"?: ("input" | "output" | "bidirectional" | "tri_state" | "passive");
+      "id": string;
+      "name"?: string;
+      "orientation"?: ("right" | "down" | "left" | "up");
+      "x_nm"?: number;
+      "y_nm"?: number;
+    }>;
+    "expected_revision": number;
+    "sheet"?: string;
+  }): unknown;
   "schematic.set_net_label"(options: {
     "auto_heal"?: boolean;
     "dry_run"?: boolean;
@@ -7842,6 +7987,21 @@ export interface CommandSignatures {
     };
     "x_nm": number;
     "y_nm": number;
+  }): unknown;
+  "schematic.set_net_labels"(options: {
+    "auto_heal"?: boolean;
+    "edits": Array<{
+      "id": string;
+      "name"?: string;
+      "rotation"?: (0 | 90 | 180 | 270);
+      "shape"?: ("input" | "output" | "bidirectional" | "tri_state" | "passive" | null);
+      "style"?: ("local" | "global" | "bus");
+      "x_nm"?: number;
+      "y_nm"?: number;
+    }>;
+    "expected_revision": number;
+    "keep_connected"?: boolean;
+    "sheet"?: string;
   }): unknown;
   "schematic.set_no_connect"(options: ({
     "expected_revision": number;
@@ -7898,6 +8058,18 @@ export interface CommandSignatures {
       "field": string;
       "percent": number;
     }>;
+  }): unknown;
+  "schematic.set_sheet_symbols"(options: {
+    "edits": Array<{
+      "height_nm"?: number;
+      "id": string;
+      "width_nm"?: number;
+      "x_nm"?: number;
+      "y_nm"?: number;
+    }>;
+    "expected_revision": number;
+    "join_nets"?: boolean;
+    "sheet"?: string;
   }): unknown;
   "schematic.set_symbol_fields"(options: {
     "auto_heal"?: boolean;
@@ -7965,6 +8137,46 @@ export interface CommandSignatures {
     "x_nm"?: number;
     "y_nm"?: number;
   }): unknown;
+  "schematic.set_symbols_fields"(options: {
+    "auto_heal"?: boolean;
+    "connect_pins"?: boolean;
+    "edits": Array<{
+      "designator_locked"?: boolean;
+      "field_layout"?: Record<string, {
+        "align": ("start" | "middle" | "end");
+        "height_nm": number;
+        "offset": (null | {
+          "x_nm": number;
+          "y_nm": number;
+        });
+        "rotation": (0 | 90 | 180 | 270);
+        "show_name": boolean;
+        "visible": boolean;
+      }>;
+      "metadata"?: {
+        "attributes": {
+          "do_not_populate": boolean;
+          "exclude_from_board": boolean;
+          "exclude_from_bom": boolean;
+          "exclude_from_position_files": boolean;
+          "exclude_from_simulation": boolean;
+        };
+        "fields": Record<string, {
+          "name": string;
+          "value": string;
+        }>;
+      };
+      "reference"?: string;
+      "rotation"?: (0 | 90 | 180 | 270);
+      "symbol": string;
+      "value"?: string;
+      "x_nm"?: number;
+      "y_nm"?: number;
+    }>;
+    "expected_revision": number;
+    "join_nets"?: boolean;
+    "sheet"?: string;
+  }): unknown;
   "schematic.set_text"(options: {
     "align"?: ("start" | "middle" | "end");
     "expected_revision": number;
@@ -7975,6 +8187,19 @@ export interface CommandSignatures {
     "text": string;
     "x_nm": number;
     "y_nm": number;
+  }): unknown;
+  "schematic.set_texts"(options: {
+    "edits": Array<{
+      "align"?: ("start" | "middle" | "end");
+      "height_nm"?: number;
+      "id": string;
+      "rotation"?: (0 | 90 | 180 | 270);
+      "text"?: string;
+      "x_nm"?: number;
+      "y_nm"?: number;
+    }>;
+    "expected_revision": number;
+    "sheet"?: string;
   }): unknown;
   "schematic.set_wires_locked"(options: {
     "expected_revision": number;

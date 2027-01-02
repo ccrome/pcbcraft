@@ -12,7 +12,10 @@ use pcbcraft_engine::{
 };
 use serde_json::json;
 use std::sync::Arc;
+pub(crate) mod bulk;
 pub(crate) mod fields;
+pub(crate) mod multi;
+pub(crate) mod multi_selection;
 pub(crate) mod supply_snapshot;
 
 /// The state line under a Do not populate part's reference on the Properties card.
@@ -21,6 +24,7 @@ pub(crate) const DO_NOT_POPULATE: &str = "Do not populate";
 #[derive(Debug)]
 pub(super) struct State {
     pub(super) draft: Option<Edit>,
+    pub(super) multi: Option<multi_selection::Edit>,
     /// The active label, note or drawing inspector compares its fields with the model each pass.
     pub(super) changed_inspector: Option<(ViewInput, Selection)>,
     pub(super) collapsed: bool,
@@ -41,6 +45,7 @@ impl State {
                 .draft
                 .as_ref()
                 .is_some_and(|edit| edit.source == source && selection.single_symbol() == Some(edit.symbol.as_str()) && edit.changed())
+            || self.multi.as_ref().is_some_and(|edit| edit.matches_selection(source, selection) && edit.changed())
             || self.wire_appearance.as_ref().is_some_and(|edit| edit.has_pending_edit(source, selection))
     }
 }
@@ -49,6 +54,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             draft: None,
+            multi: None,
             changed_inspector: None,
             collapsed: false,
             net_draft: None,
@@ -297,6 +303,132 @@ impl Edit {
 }
 
 impl PcbApp {
+    /// Render the shared multi-object form for a homogeneous selection of two or more objects.
+    /// The draft belongs to the view's input and exact selection, so a selection or revision
+    /// change discards it with a notice instead of applying it to different objects.
+    fn multi_selection_properties(&mut self, ui: &mut Ui, canvas: Rect, area: Rect) -> Option<Rect> {
+        let source = self.views.active.input(&self.session)?;
+        let width = pcbcraft_chrome::workspace::panels::card_width(canvas, true);
+        let matches = self
+            .views
+            .active
+            .schematic
+            .properties
+            .multi
+            .as_ref()
+            .is_some_and(|edit| edit.matches_selection(source, &self.views.active.schematic.selection));
+        if !matches {
+            if self.views.active.schematic.properties.multi.take().is_some_and(|edit| edit.changed()) {
+                self.message = Some("Selection or revision changed; unapplied property edits were discarded.".into());
+            }
+            let project = self.views.active.snapshot(&self.session)?;
+            let selection = self.views.active.schematic.selection.clone();
+            let edit = multi_selection::Edit::read(source, self.preferences.units, &project, &selection)?;
+            self.views.active.schematic.properties.multi = Some(edit);
+        }
+        let mut edit = self.views.active.schematic.properties.multi.take()?;
+        edit.set_units(self.preferences.units);
+        let enabled = matches!(self.dialog, Dialog::None);
+        let collapsed = self.views.active.schematic.properties.collapsed;
+        let nets_selected =
+            crate::net_appearance::has_net_selection(self.session.project(), self.views.active.target(), &self.views.active.schematic.selection);
+        let show_net = edit.is_net_labels() && nets_selected;
+        if show_net && enabled && !collapsed {
+            self.sync_wire_appearance();
+        }
+        let mut wire = if show_net { self.views.active.schematic.properties.wire_appearance.take() } else { None };
+        let bulk = wire.as_ref().is_some_and(crate::net_appearance::Inspector::is_bulk);
+        let appearance_enabled = enabled && !self.files.busy() && !self.project_action_pending();
+        let mut apply = false;
+        let mut net_action = None;
+        let mut net_rules = false;
+        let max_height = pcbcraft_chrome::properties::form_body_height(area);
+        let (rect, collapse, close) = self.views.active.panels[crate::workspace_panels::PROPERTIES].show_dismissible(
+            ui,
+            egui::Id::unique(("selection_properties", self.views.host)),
+            "Properties",
+            canvas,
+            area,
+            collapsed,
+            width,
+            |ui| {
+                apply = edit.show_with(ui, enabled, max_height, |ui| {
+                    if let Some(inspector) = &mut wire {
+                        ui.separator();
+                        let rules_label = if bulk { "Manage net classes…" } else { "Net rules…" };
+                        net_rules = ui.add_enabled_ui(enabled, |ui| pcbcraft_chrome::controls::button(ui, rules_label)).inner.clicked();
+                        if enabled {
+                            net_action = ui.add_enabled_ui(appearance_enabled, |ui| inspector.show(ui)).inner;
+                        }
+                    }
+                });
+            },
+        );
+        if close {
+            self.properties_open = false;
+        }
+        if collapse {
+            self.views.active.schematic.properties.collapsed = !self.views.active.schematic.properties.collapsed;
+        }
+        if net_rules {
+            if bulk {
+                self.begin_rules();
+            } else {
+                self.begin_net_rules();
+            }
+        }
+        if let Some((command, params)) = net_action {
+            self.run(command, &params);
+            if self.message.is_none() {
+                wire = None;
+            }
+        }
+        let mut applied = false;
+        if apply && enabled {
+            match self.apply_multi_property_edit(&mut edit) {
+                Ok(true) => applied = true,
+                Ok(false) => self.views.active.schematic.properties.multi = Some(edit),
+                Err(error) => {
+                    edit.refuse(error);
+                    self.views.active.schematic.properties.multi = Some(edit);
+                }
+            }
+        } else {
+            self.views.active.schematic.properties.multi = Some(edit);
+        }
+        if applied {
+            wire = None;
+        }
+        self.views.active.schematic.properties.wire_appearance = wire;
+        self.views.active.schematic.properties.rect = rect;
+        Some(rect)
+    }
+
+    /// Commit the multi-object draft in one command and undo step. A stale view cannot redirect
+    /// the edit; an edit that would join nets opens the review and keeps the draft.
+    fn apply_multi_property_edit(&mut self, edit: &mut multi_selection::Edit) -> Result<bool, String> {
+        if !self.views.active.accepts(edit.source(), &self.session) {
+            return Err("View or project changed; reopen properties to continue.".into());
+        }
+        let sheet = match self.views.active.target() {
+            Some(crate::editor_view::DocumentTarget::Sheet(sheet)) => Some(sheet.id()),
+            _ => None,
+        };
+        let params = edit.params(sheet, self.preferences.auto_heal_wires)?;
+        if params.is_null() {
+            return Ok(true);
+        }
+        let command = edit.command();
+        if let Err(error) = self.session.apply(command, &params) {
+            self.review_net_joins(command, &params, &error);
+            return if matches!(self.dialog, Dialog::NetJoin(_)) { Ok(false) } else { Err(error.to_string()) };
+        }
+        self.views.active.schematic.properties.multi = None;
+        self.views.sync(&self.session);
+        self.message = None;
+        Ok(true)
+    }
+
     /// Capture the focused sheet's actual selection, never a cross-probe highlight or another view.
     pub(super) fn read_property_edit(&self) -> Option<Edit> {
         let source = self.views.active.input(&self.session)?;
@@ -395,6 +527,18 @@ impl PcbApp {
             if let Some(rect) = self.graphic_inspector(ui, canvas, area) {
                 return rect;
             }
+        }
+        if multi_selection::Edit::is_multi(&self.views.active.schematic.selection) {
+            if self.views.active.schematic.properties.draft.take().is_some_and(|draft| draft.changed()) {
+                self.message = Some("Selection changed; unapplied property edits were discarded.".into());
+            }
+            if let Some(rect) = self.multi_selection_properties(ui, canvas, area) {
+                return rect;
+            }
+        } else if let Some(stale) = self.views.active.schematic.properties.multi.take()
+            && stale.changed()
+        {
+            self.message = Some("Selection changed; unapplied property edits were discarded.".into());
         }
         let width = pcbcraft_chrome::workspace::panels::card_width(canvas, true);
         let Some(current) = self.read_property_edit() else {

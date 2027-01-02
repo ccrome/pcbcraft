@@ -61,6 +61,14 @@ changing the direction can turn it; another value is refused with `invalid_param
 Each entry of `hierarchical_labels` in `inspect_project` reports its
 `orientation`.
 
+Selecting several hierarchical labels shows one shared Properties form: unique
+names stay read-only while mixed, and Direction, Orientation, X and Y show common
+or **Mixed** values that commit through `schematic.set_hierarchical_labels` in
+one undo step while preserving pin slots and healing moved wires. Selecting
+several sheet symbols shows X, Y, width and height; overwriting a mixed value
+moves or resizes every selected symbol through `schematic.set_sheet_symbols` in
+one undo step, including its derived sheet pins.
+
 In the editor, hover or select a hierarchical label and press **R** to turn it a
 quarter turn counterclockwise about its wire anchor (right, up, left, down), **X**
 to mirror it left to right, or **Y** to mirror it top to bottom; its context menu

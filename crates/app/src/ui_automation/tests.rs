@@ -3207,6 +3207,528 @@ fn named_footprint_properties_apply_one_edit() {
     }
 }
 
+/// The multi-symbol Properties form publishes stable live targets for its mixed fields,
+/// rotation choices, attributes and Apply action, and named input distributes one edit to both.
+#[test]
+fn named_multi_symbol_properties_edit_through_live_handles() {
+    let mut h = ready();
+    let symbols = {
+        let session = &mut h.state_mut().session;
+        session
+            .apply(pcbcraft_engine::PLACE_SYMBOL, &json!({"definition":"resistor","x_nm":25_400_000,"y_nm":0,"expected_revision":session.revision()}))
+            .unwrap();
+        let symbols: Vec<String> = session.project().unwrap().symbols().iter().map(|symbol| symbol.id()).collect();
+        session
+            .apply(
+                pcbcraft_engine::SET_SYMBOL_FIELDS,
+                &json!({"symbol":symbols[1],"value":"4.7k","rotation":90,"expected_revision":session.revision()}),
+            )
+            .unwrap();
+        symbols
+    };
+    h.state_mut().properties_open = true;
+    h.state_mut().parts.open = false;
+    h.state_mut().views.active.filters_open = false;
+    h.state_mut().views.active.schematic.selection.symbols = symbols.into_iter().collect();
+    h.run();
+    let view = h.state().views.active.id().0;
+    let scope = format!("properties:{view}:symbols");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect();
+    for name in [
+        format!("{scope}:value"),
+        format!("{scope}:x"),
+        format!("{scope}:y"),
+        format!("{scope}:rotation"),
+        format!("{scope}:designator_locked"),
+        format!("{scope}:exclude_from_bom"),
+        format!("{scope}:field:description"),
+    ] {
+        assert!(names.contains(&name), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:rotation"));
+    click_handle(&mut h, &format!("{scope}:rotation:90"));
+    click_handle(&mut h, &format!("{scope}:x"));
+    command(&mut h, "ui.text", json!({"window":0,"text":"2.54 mm"})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    h.run();
+    let revision = h.state().session.revision();
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert_eq!(h.state().session.revision(), revision + 1);
+    assert_eq!(h.state().message, None);
+    let project = h.state().session.project().unwrap();
+    assert!(project.symbols().iter().all(|symbol| symbol.turns() == 1 && symbol.position.x_nm == 2_540_000));
+}
+
+/// The multi-footprint Properties form publishes stable live targets, including the Side
+/// pulldown's choices while mixed, and named input commits X to every selected footprint.
+#[test]
+fn named_multi_footprint_properties_edit_through_live_handles() {
+    let mut h = ready();
+    h.state_mut().run("project.new", &json!({"create_board":true}));
+    let revision = h.state().session.revision();
+    h.state_mut().run(pcbcraft_engine::INITIALIZE_BOARD_SETUP, &json!({"copper_layers":2,"expected_revision":revision}));
+    for x_nm in [0, 25_400_000] {
+        let revision = h.state().session.revision();
+        h.state_mut().run(pcbcraft_engine::PLACE_RESISTOR, &json!({"x_nm":x_nm,"y_nm":0,"expected_revision":revision}));
+    }
+    let symbols: Vec<String> = h.state().session.project().unwrap().symbols().iter().map(|symbol| symbol.id()).collect();
+    for (index, symbol) in symbols.iter().enumerate() {
+        let revision = h.state().session.revision();
+        h.state_mut().run(
+            pcbcraft_engine::PLACE_FOOTPRINT,
+            &json!({"symbol":symbol,"definition":"resistor-0402","mapping":{"1":"1","2":"2"},
+                "x_nm":if index == 0 { 0 } else { 25_400_000 },"y_nm":0,"expected_revision":revision}),
+        );
+    }
+    let ctx = h.ctx.clone();
+    let view = h.state().views.active.id().0;
+    h.state_mut().run_window_command(&ctx, "view.set_workspace", &json!({"view":view,"workspace":"board"})).unwrap();
+    h.state_mut().properties_open = true;
+    h.state_mut().parts.open = false;
+    h.state_mut().views.active.board.properties_panel_hidden = false;
+    h.state_mut().browser.open = false;
+    h.run();
+    let ids: Vec<String> = h.state().session.project().unwrap().boards().next().unwrap().footprints().map(|footprint| footprint.id.clone()).collect();
+    assert_eq!(ids.len(), 2, "two placed footprints: {:?}", h.state().message);
+    h.state_mut().views.active.board.selection = ids.into_iter().collect();
+    h.run();
+    let view = h.state().views.active.id().0;
+    let scope = format!("properties:{view}:footprints");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect();
+    for name in [format!("{scope}:value"), format!("{scope}:x"), format!("{scope}:y"), format!("{scope}:rotation"), format!("{scope}:side")] {
+        assert!(names.contains(&name), "missing {name} in {names:?}");
+    }
+    command(&mut h, "ui.click", json!({"window":0,"target":{"handle":format!("{scope}:side")}})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    h.run();
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":format!("{scope}:side:")})).unwrap();
+    let choices: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect();
+    assert!(choices.contains(&format!("{scope}:side:back")) && choices.contains(&format!("{scope}:side:front")), "{choices:?}");
+    command(&mut h, "ui.click", json!({"window":0,"target":{"handle":format!("{scope}:side:back")}})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    command(&mut h, "ui.click", json!({"window":0,"target":{"handle":format!("{scope}:x")}})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    command(&mut h, "ui.text", json!({"window":0,"text":"2 mm"})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    command(&mut h, "ui.key", json!({"window":0,"key":"Enter"})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    let project = h.state().session.project().unwrap();
+    assert!(project.boards().next().unwrap().footprints().all(|footprint| footprint.bottom && footprint.position.x_nm == 2_000_000));
+}
+
+/// Multi-object Properties publish stable live targets for text notes, sheet drawings and net
+/// labels, including mixed pulldowns and the shared bulk net appearance controls.
+#[test]
+fn named_multi_text_graphic_and_net_label_properties_publish_live_handles() {
+    let mut h = ready();
+    h.state_mut().properties_open = true;
+    h.state_mut().parts.open = false;
+    h.state_mut().browser.open = false;
+    h.state_mut().views.active.filters_open = false;
+    let sheet = h.state().session.project().unwrap().sheet_target();
+    for (text, x_nm) in [("One", 0), ("Two", 4 * pcbcraft_engine::schematic::GRID_NM)] {
+        let revision = h.state().session.revision();
+        h.state_mut()
+            .session
+            .apply(pcbcraft_engine::sheet_text::ADD, &json!({"sheet":sheet.id(),"text":text,"x_nm":x_nm,"y_nm":0,"expected_revision":revision}))
+            .unwrap();
+    }
+    for (x_nm, y_nm) in [(0, 0), (0, 4 * pcbcraft_engine::schematic::GRID_NM)] {
+        let revision = h.state().session.revision();
+        h.state_mut()
+            .session
+            .apply(
+                pcbcraft_engine::sheet_graphics::ADD,
+                &json!({"sheet":sheet.id(),"shape":{"kind":"line","points":[{"x_nm":x_nm,"y_nm":y_nm},{"x_nm":4 * pcbcraft_engine::schematic::GRID_NM,"y_nm":y_nm}]},"expected_revision":revision}),
+            )
+            .unwrap();
+    }
+    for (name, style, x_nm) in [("A", "local", 0), ("B", "global", 4 * pcbcraft_engine::schematic::GRID_NM)] {
+        let revision = h.state().session.revision();
+        h.state_mut()
+            .session
+            .apply(
+                pcbcraft_engine::net_labels::ADD,
+                &json!({"sheet":sheet.id(),"name":name,"style":style,"x_nm":x_nm,"y_nm":0,"expected_revision":revision}),
+            )
+            .unwrap();
+    }
+    let project = h.state().session.project().unwrap();
+    let texts: Vec<String> = project.texts().iter().map(|text| text.object_id()).collect();
+    let graphics: Vec<String> = project.graphics().iter().map(|graphic| graphic.object_id()).collect();
+    let labels: Vec<String> = project.net_labels().iter().map(|label| label.object_id()).collect();
+    let view = h.state().views.active.id().0;
+
+    h.state_mut().views.active.schematic.selection = Default::default();
+    h.state_mut().views.active.schematic.selection.texts = texts.iter().cloned().collect();
+    h.run();
+    let scope = format!("properties:{view}:texts");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in ["text", "height", "rotation", "alignment", "x", "y"] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:alignment"));
+    click_handle(&mut h, &format!("{scope}:alignment:end"));
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(h.state().session.project().unwrap().texts().iter().all(|text| text.align == pcbcraft_engine::schematic::TextAlign::End));
+
+    h.state_mut().views.active.schematic.selection = Default::default();
+    h.state_mut().views.active.schematic.selection.graphics = graphics.iter().cloned().collect();
+    h.run();
+    let scope = format!("properties:{view}:graphics");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in ["width", "style", "point:0:x", "point:0:y", "point:1:x", "point:1:y"] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:style"));
+    click_handle(&mut h, &format!("{scope}:style:dashed"));
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(
+        h.state().session.project().unwrap().graphics().iter().all(|graphic| graphic.style == pcbcraft_engine::sheet_graphics::LineStyle::Dashed)
+    );
+
+    h.state_mut().views.active.schematic.selection = Default::default();
+    h.state_mut().views.active.schematic.selection.net_labels = labels.iter().cloned().collect();
+    h.run();
+    let scope = format!("properties:{view}:net_labels");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in ["name", "scope", "rotation", "x", "y"] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    let appearance = command(&mut h, "ui.handles", json!({"window":0,"prefix":format!("net_properties:{view}:bulk")})).unwrap();
+    assert!(!appearance["handles"].as_array().unwrap().is_empty(), "bulk net appearance publishes live targets: {appearance}");
+    click_handle(&mut h, &format!("{scope}:scope"));
+    click_handle(&mut h, &format!("{scope}:scope:local"));
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(h.state().session.project().unwrap().net_labels().iter().all(|label| label.style == pcbcraft_engine::net_labels::Style::Local));
+}
+
+/// Multi-object Properties publish stable live targets for buses, bus entries, sheet symbols
+/// and hierarchical labels, with one undo step for each distributed edit.
+#[test]
+fn named_multi_bus_and_hierarchy_properties_publish_live_handles() {
+    let mut h = ready();
+    h.state_mut().properties_open = true;
+    h.state_mut().parts.open = false;
+    h.state_mut().browser.open = false;
+    h.state_mut().views.active.filters_open = false;
+    let sheet = h.state().session.project().unwrap().sheet_target();
+    let grid = pcbcraft_engine::schematic::GRID_NM;
+    for x_nm in [0, 4 * grid] {
+        let revision = h.state().session.revision();
+        h.state_mut()
+            .session
+            .apply(
+                pcbcraft_engine::buses::DRAW,
+                &json!({"sheet":sheet.id(),"points":[{"x_nm":x_nm,"y_nm":0},{"x_nm":x_nm,"y_nm":4 * grid}],"expected_revision":revision}),
+            )
+            .unwrap();
+    }
+    for (x_nm, y_nm, direction) in [(0, 0, "up_right"), (4 * grid, 2 * grid, "down_left")] {
+        let revision = h.state().session.revision();
+        h.state_mut()
+            .session
+            .apply(
+                pcbcraft_engine::buses::PLACE_ENTRY,
+                &json!({"sheet":sheet.id(),"x_nm":x_nm,"y_nm":y_nm,"direction":direction,"expected_revision":revision}),
+            )
+            .unwrap();
+    }
+    for (name, x_nm, y_nm) in [("One", 0, 0), ("Two", 20_320_000, 20_320_000)] {
+        let revision = h.state().session.revision();
+        h.state_mut()
+            .session
+            .apply(
+                pcbcraft_engine::hierarchy::CREATE_CHILD,
+                &json!({"sheet":sheet.id(),"name":name,"x_nm":x_nm,"y_nm":y_nm,"expected_revision":revision}),
+            )
+            .unwrap();
+    }
+    for (name, direction, x_nm, y_nm) in [("A", "input", 0, 0), ("B", "output", 4 * grid, 4 * grid)] {
+        let revision = h.state().session.revision();
+        h.state_mut()
+            .session
+            .apply(
+                pcbcraft_engine::hierarchy::ADD_LABEL,
+                &json!({"sheet":sheet.id(),"name":name,"direction":direction,"x_nm":x_nm,"y_nm":y_nm,"expected_revision":revision}),
+            )
+            .unwrap();
+    }
+    let project = h.state().session.project().unwrap();
+    let buses: Vec<String> = project.buses().iter().map(|bus| bus.object_id()).collect();
+    let entries: Vec<String> = project.bus_entries().iter().map(|entry| entry.object_id()).collect();
+    let symbols: Vec<String> = project.sheet_symbols().iter().map(|block| format!("sheet-symbol-{}", block.id)).collect();
+    let labels: Vec<String> = project.hierarchical_labels().iter().map(|label| format!("label-{}", label.id)).collect();
+    let view = h.state().views.active.id().0;
+
+    h.state_mut().views.active.schematic.selection = Default::default();
+    h.state_mut().views.active.schematic.selection.buses = buses.iter().cloned().collect();
+    h.run();
+    let scope = format!("properties:{view}:buses");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in ["point:0:x", "point:0:y", "point:1:x", "point:1:y"] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:point:0:x"));
+    command(&mut h, "ui.text", json!({"window":0,"text":"8 mm"})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    h.run();
+    click_handle(&mut h, &format!("{scope}:point:1:x"));
+    command(&mut h, "ui.text", json!({"window":0,"text":"8 mm"})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    h.run();
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(h.state().session.project().unwrap().buses().iter().all(|bus| bus.points.iter().all(|point| point.x_nm == 8_000_000)));
+
+    h.state_mut().views.active.schematic.selection = Default::default();
+    h.state_mut().views.active.schematic.selection.bus_entries = entries.iter().cloned().collect();
+    h.run();
+    let scope = format!("properties:{view}:bus_entries");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in ["x", "y", "direction"] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:direction"));
+    click_handle(&mut h, &format!("{scope}:direction:up_left"));
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(h.state().session.project().unwrap().bus_entries().iter().all(|entry| entry.direction == pcbcraft_engine::buses::Direction::UpLeft));
+
+    h.state_mut().views.active.schematic.selection = Default::default();
+    h.state_mut().views.active.schematic.selection.sheets = symbols.iter().cloned().collect();
+    h.run();
+    let scope = format!("properties:{view}:sheet_symbols");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in ["x", "y", "width", "height"] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:x"));
+    command(&mut h, "ui.text", json!({"window":0,"text":"2 mm"})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    h.run();
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(h.state().session.project().unwrap().sheet_symbols().iter().all(|block| block.at.x_nm == 2_000_000));
+
+    h.state_mut().views.active.schematic.selection = Default::default();
+    h.state_mut().views.active.schematic.selection.hierarchical_labels = labels.iter().cloned().collect();
+    h.run();
+    let scope = format!("properties:{view}:hierarchical_labels");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in ["name", "direction", "orientation", "x", "y"] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:direction"));
+    click_handle(&mut h, &format!("{scope}:direction:output"));
+    click_handle(&mut h, &format!("{scope}:orientation"));
+    click_handle(&mut h, &format!("{scope}:orientation:down"));
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(h.state().session.project().unwrap().hierarchical_labels().iter().all(|label| {
+        label.direction == pcbcraft_engine::hierarchy::Direction::Output && label.orientation() == pcbcraft_engine::schematic::PinOrientation::Down
+    }));
+}
+
+/// Multi-board drawing and zone Properties publish stable live targets for their read-only and
+/// editable fields, and named input commits one distributed edit for each selection.
+#[test]
+fn named_multi_board_drawing_and_zone_properties_publish_live_handles() {
+    use pcbcraft_engine::board::{
+        setup::LayerPurpose,
+        zones::{ADD_ZONE, Connection},
+    };
+    let mut h = ready();
+    h.state_mut().run("project.new", &json!({"create_board":true}));
+    let revision = h.state().session.revision();
+    h.state_mut().run(pcbcraft_engine::INITIALIZE_BOARD_SETUP, &json!({"copper_layers":2,"expected_revision":revision}));
+    for x_nm in [0, 10_000_000] {
+        let revision = h.state().session.revision();
+        h.state_mut().run(pcbcraft_engine::PLACE_RESISTOR, &json!({"x_nm":x_nm,"y_nm":0,"expected_revision":revision}));
+    }
+    let symbols: Vec<String> = h.state().session.project().unwrap().symbols().iter().map(|symbol| symbol.id()).collect();
+    let revision = h.state().session.revision();
+    h.state_mut().run(
+        pcbcraft_engine::CONNECT_PINS,
+        &json!({"from":{"symbol":symbols[0],"terminal":"1"},"to":{"symbol":symbols[1],"terminal":"1"},"expected_revision":revision}),
+    );
+    for (symbol, x_nm) in symbols.iter().zip([0, 10_000_000]) {
+        let revision = h.state().session.revision();
+        h.state_mut().run(
+            pcbcraft_engine::PLACE_FOOTPRINT,
+            &json!({"symbol":symbol,"definition":"resistor-0402","mapping":{"1":"1","2":"2"},"x_nm":x_nm,"y_nm":0,"expected_revision":revision}),
+        );
+    }
+    let ctx = h.ctx.clone();
+    let view = h.state().views.active.id().0;
+    h.state_mut().run_window_command(&ctx, "view.set_workspace", &json!({"view":view,"workspace":"board"})).unwrap();
+    h.state_mut().properties_open = true;
+    h.state_mut().parts.open = false;
+    h.state_mut().views.active.board.properties_panel_hidden = false;
+    h.state_mut().browser.open = false;
+    let project = h.state().session.project().unwrap();
+    let board = project.boards().next().unwrap();
+    let layers = board.layers();
+    let silkscreen = layers.iter().find(|layer| layer.purpose == LayerPurpose::Silkscreen).unwrap().id;
+    let copper = layers.iter().find(|layer| layer.purpose == LayerPurpose::Copper).unwrap().id;
+    let nets = project.inspect_net_registry().unwrap();
+    let target = json!({"kind":"derived","anchor":nets["nets"][0]["anchor"]});
+    for (x_nm, width) in [(-8_000_000, 200_000), (8_000_000, 300_000)] {
+        let revision = h.state().session.revision();
+        h.state_mut().run(
+            pcbcraft_engine::ADD_DRAWING,
+            &json!({
+                "layer":silkscreen,
+                "points":[{"x_nm":x_nm,"y_nm":-4_000_000},{"x_nm":x_nm,"y_nm":4_000_000}],
+                "closed":false,
+                "stroke_nm":width,
+                "expected_revision":revision
+            }),
+        );
+    }
+    let drawings: Vec<uuid::Uuid> = h
+        .state()
+        .session
+        .project()
+        .unwrap()
+        .boards()
+        .next()
+        .unwrap()
+        .drawings()
+        .into_iter()
+        .filter(|drawing| drawing.layer == silkscreen)
+        .map(|drawing| drawing.id)
+        .collect();
+    let view = h.state().views.active.id().0;
+    h.state_mut().views.active.board.drawing.select_many(drawings.into_iter().collect());
+    h.run();
+    let scope = format!("properties:{view}:drawings");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in ["layer", "chain", "vertices", "width"] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:width"));
+    command(&mut h, "ui.text", json!({"window":0,"text":"0.4 mm"})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    h.run();
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(
+        h.state()
+            .session
+            .project()
+            .unwrap()
+            .boards()
+            .next()
+            .unwrap()
+            .drawings()
+            .into_iter()
+            .filter(|drawing| drawing.layer == silkscreen)
+            .all(|drawing| drawing.stroke_nm == Some(400_000))
+    );
+
+    let rectangle = |x: i64| {
+        json!([
+            {"x_nm":x,"y_nm":0},
+            {"x_nm":x + 6_000_000,"y_nm":0},
+            {"x_nm":x + 6_000_000,"y_nm":6_000_000},
+            {"x_nm":x,"y_nm":6_000_000}
+        ])
+    };
+    for (x, priority) in [(0, 0), (10_000_000, 2)] {
+        let revision = h.state().session.revision();
+        h.state_mut().run(
+            ADD_ZONE,
+            &json!({
+                "layer":copper,
+                "points":rectangle(x),
+                "target":target,
+                "options":{"priority":priority,"thermal_gap_nm":250000,"spoke_width_nm":250000,"connection":"thermal","min_island_area_nm2":0},
+                "expected_revision":revision
+            }),
+        );
+    }
+    let zones: Vec<uuid::Uuid> = h.state().session.project().unwrap().boards().next().unwrap().zones().iter().map(|zone| zone.id).collect();
+    let view = h.state().views.active.id().0;
+    h.state_mut().views.active.board.drawing.select_many(Default::default());
+    h.state_mut().views.active.board.zones.select_many(zones.into_iter().collect());
+    h.run();
+    let scope = format!("properties:{view}:zones");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in [
+        "net",
+        "layers",
+        "priority",
+        "connection",
+        "clearance",
+        "thermal_gap",
+        "spoke_width",
+        "min_island_area",
+        "remove_islands",
+        "unconnected_area",
+        "min_width",
+        "fill",
+    ] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:priority"));
+    command(&mut h, "ui.text", json!({"window":0,"text":"5"})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    h.run();
+    click_handle(&mut h, &format!("{scope}:connection"));
+    click_handle(&mut h, &format!("{scope}:connection:solid"));
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(
+        h.state()
+            .session
+            .project()
+            .unwrap()
+            .boards()
+            .next()
+            .unwrap()
+            .zones()
+            .iter()
+            .all(|zone| zone.options.priority == 5 && zone.options.connection == Connection::Solid)
+    );
+
+    let (board_target, footprint) = {
+        let project = h.state().session.project().unwrap();
+        let board = project.boards().next().unwrap();
+        (board.target, board.footprints().next().unwrap().id.clone())
+    };
+    let inspect = |number: &str| {
+        let pad = pcbcraft_engine::board::Pad::parse(&footprint, number).unwrap().on_board(board_target.board);
+        pcbcraft_engine::board::correspondence::Source::Pad(pcbcraft_engine::board::correspondence::PadTarget { board: board_target, pad })
+    };
+    let view_id = h.state().views.active.id();
+    h.state_mut().views.active.board.zones.select_many(Default::default());
+    h.state_mut().views.active.filters.pads = true;
+    h.state_mut().select_inspection(view_id, vec![inspect("1"), inspect("2")], "replace").unwrap();
+    h.run();
+    let scope = format!("properties:{view}:pads");
+    let handles = command(&mut h, "ui.handles", json!({"window":0,"prefix":&scope})).unwrap();
+    let names: Vec<String> = handles["handles"].as_array().unwrap().iter().filter_map(|target| target["name"].as_str().map(str::to_owned)).collect();
+    for name in ["shape", "width", "height", "angle", "corner_radius", "drill", "copper"] {
+        assert!(names.contains(&format!("{scope}:{name}")), "missing {name} in {names:?}");
+    }
+    click_handle(&mut h, &format!("{scope}:width"));
+    command(&mut h, "ui.key", json!({"window":0,"key":"A","modifiers":{"command":true}})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    command(&mut h, "ui.text", json!({"window":0,"text":"0.8 mm"})).unwrap();
+    assert_eq!(finish(&mut h)["state"], "completed");
+    h.run();
+    click_handle(&mut h, &format!("{scope}:apply"));
+    assert!(
+        h.state().session.project().unwrap().boards().next().unwrap().footprints().next().unwrap().pads.iter().all(|pad| pad.size_nm.0 == 800_000)
+    );
+}
+
 /// Sheet and project parameter rows with the same label resolve independently.
 #[test]
 fn named_sheet_properties_scope_parameter_rows_and_paper() {

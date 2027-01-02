@@ -444,6 +444,22 @@
   font, height, stroke width, rotation and alignment on all of them in one undo step, keeping
   each position and custom text
   ([Edit the reference text of several footprints](../pcb/bulk-reference-text.md)).
+- Selecting two or more footprints also shows a multi-footprint Properties form: shared value, X,
+  Y, rotation and side display normally and differing values show **Mixed**. Overwriting a mixed
+  field or choosing a mixed pulldown option applies it to every selected footprint through
+  `pcb.set_footprints` in one undo step; mixed pulldowns show **Mixed** with no option marked.
+  Board-only placements keep value read-only and references stay read-only while they differ.
+- Selecting two or more board drawings shows their shared or **Mixed** layer, chain, vertex count
+  and line width. Overwriting a mixed width applies it to every selected drawing through
+  `pcb.set_drawings` in one undo step; hairline and QR-code drawings keep their own width.
+- Selecting two or more copper zones shares their net and fill settings (priority, connection,
+  clearance, thermal gap, spoke width, island areas, minimum copper width and fill pattern).
+  Differing values show **Mixed**; overwriting them commits through `pcb.set_zones` in one undo
+  step while each zone keeps its own copper layers.
+- Selecting two or more inspected pads shows their shared or **Mixed** shape, width, height,
+  angle, corner radius, drill diameter and copper binding. Overwriting common pad geometry
+  commits through `pcb.set_pads` in one undo step; custom shapes, corner radii and drills stay
+  read-only where the selected pads cannot share them.
 - [Preview one proposed shared reference from a placed footprint](../pcb/single-board-update.md#preview-a-reference-rename-from-the-board)
   in PCB Properties or live/headless MCP, without changing the schematic or printed text.
   Selectable Apply, positional renumbering, other fields and board-driven pin or gate swapping
